@@ -31,7 +31,8 @@ build_options = {
         'core.widgets.yasb.windows_desktops',
         'core.widgets.yasb.home',
         'core.widgets.komorebi.active_layout',
-        'core.widgets.komorebi.workspaces'
+        'core.widgets.komorebi.workspaces',
+        'core.widgets.yasb.ime'
     ],
 
     "silent_level": 1,
