@@ -15,12 +15,16 @@ bars:
     alignment:
       position: "top"
       center: false
+    animation:
+      enabled: true
+      duration: 1000
     blur_effect:
       enabled: false
       acrylic: false
       dark_mode: false
       round_corners: false
-      border_color: System
+      round_corners_type: "normal"
+      border_color: "System"
     window_flags:
       always_on_top: false
       windows_app_bar: true
@@ -101,6 +105,8 @@ widgets:
       label: "{%a, %d %b %H:%M}"
       label_alt: "{%A, %d %B %Y %H:%M}"
       timezones: []
+      callbacks:
+        on_left: "toggle_label"
   komorebi_workspaces:
     type: "komorebi.workspaces.WorkspaceWidget"
     options:
@@ -159,8 +165,8 @@ widgets:
   weather:
     type: "yasb.weather.WeatherWidget"
     options:
-      label: "<span>{icon}</span> {temp_c}"
-      label_alt: "{location}: Min {min_temp_c}, Max {max_temp_c}, Humidity {humidity}"
+      label: "<span>{icon}</span> {temp}"
+      label_alt: "{location}: Min {min_temp}, Max {max_temp}, Humidity {humidity}"
       api_key: "3bf4cf9a7c3f40d6b31174128242807"
       update_interval: 600
       hide_decimal: true
@@ -191,6 +197,7 @@ widgets:
         - "\uf027"
         - "\uf028"
       callbacks:
+        on_left: "toggle_mute"
         on_right: "exec cmd.exe /c start ms-settings:sound"
   microphone:
     type: "yasb.microphone.MicrophoneWidget"
@@ -236,7 +243,8 @@ widgets:
   taskbar:
     type: "yasb.taskbar.TaskbarWidget"
     options:
-      animation: true
+      animation:
+        enabled: true
       icon_size: 16
       ignore_apps:
         processes: []

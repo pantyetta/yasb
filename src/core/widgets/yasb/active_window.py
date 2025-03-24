@@ -11,16 +11,19 @@ from core.utils.win32.utilities import get_hwnd_info
 from PIL import Image
 import win32gui
 from core.utils.win32.app_icons import get_window_icon
+from core.utils.widgets.animation_manager import AnimationManager
+import atexit
 
-IGNORED_TITLES = ['', ' ', 'FolderView', 'Program Manager', 'python3', 'pythonw3', 'YasbBar', 'Search', 'Start', 'yasb']
+IGNORED_TITLES = ['', ' ', 'FolderView', 'Program Manager', 'python3', 'pythonw3', 'YasbBar', 'Search', 'Start']
 IGNORED_CLASSES = ['WorkerW', 'TopLevelWindowForOverflowXamlIsland', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd']
 IGNORED_PROCESSES = ['SearchHost.exe', 'komorebi.exe', 'yasb.exe']
 IGNORED_YASB_TITLES = [APP_BAR_TITLE]
 IGNORED_YASB_CLASSES = [
-    'Qt662QWindowIcon',
-    'Qt662QWindowIcon',
-    'Qt662QWindowToolSaveBits',
-    'Qt662QWindowToolSaveBits'
+    'Qt673QWindowIcon',
+    'Qt673QWindow',
+    'Qt673QWindowToolSaveBits',
+    'Qt673QWindowPopupSaveBits',
+    'Qt673QWindowPopupDropShadowSaveBits'
 ]
 
 try:
@@ -47,10 +50,13 @@ class ActiveWindowWidget(BaseWidget):
             label_icon_size: int,
             ignore_window: dict[str, list[str]],
             monitor_exclusive: bool,
+            animation: dict[str, str],
             max_length: int,
-            max_length_ellipsis: str
+            max_length_ellipsis: str,
+            container_padding: dict[str, int],
     ):
         super().__init__(class_name="active-window-widget")
+        self.dpi = None
         self._win_info = None
         self._show_alt = False
         self._label = label
@@ -59,17 +65,17 @@ class ActiveWindowWidget(BaseWidget):
         self._label_no_window = label_no_window
         self._label_icon = label_icon
         self._label_icon_size = label_icon_size
-        self.dpi = self.screen().devicePixelRatio() 
         self._monitor_exclusive = monitor_exclusive
         self._max_length = max_length
         self._max_length_ellipsis = max_length_ellipsis
         self._event_service = EventService()
         self._update_retry_count = 0
-
+        self._animation = animation
+        self._padding = container_padding
          # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(0, 0, 0, 0)
+        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
@@ -117,8 +123,21 @@ class ActiveWindowWidget(BaseWidget):
 
         self.focus_change_workspaces.connect(self._on_focus_change_workspaces)
         self._event_service.register_event("workspace_update", self.focus_change_workspaces)
- 
+        
+        atexit.register(self._stop_events)
 
+
+    def _set_no_window_or_hide(self) -> None:
+        if self._label_no_window:
+            self._window_title_text.setText(self._label_no_window)
+            if self._label_icon:
+                self._window_icon_label.hide()
+        else:
+            self.hide()
+            
+    def _stop_events(self) -> None:
+        self._event_service.clear()
+        
     def _on_focus_change_workspaces(self, event: str) -> None:
         # Temporary fix for MoveWindow event from Komorebi: MoveWindow event is not sending enough data to know on which monitor the window is being moved also animation is a problem and because of that we are using singleShot to try catch the window after the animation is done and this will run only on MoveWindow event
         if event in ['Hide', 'Destroy']:
@@ -134,10 +153,12 @@ class ActiveWindowWidget(BaseWidget):
             else:
                 self._update_retry_count = 0
         else:
-            self.hide()
+            self._set_no_window_or_hide()
             
         
     def _toggle_title_text(self) -> None:
+        if self._animation['enabled']:
+            AnimationManager.animate(self, self._animation['type'], self._animation['duration'])
         self._show_alt = not self._show_alt
         self._active_label = self._label_alt if self._show_alt else self._label
         self._update_text()
@@ -154,14 +175,14 @@ class ActiveWindowWidget(BaseWidget):
         monitor_name = win_info['monitor_info'].get('device', None)
 
         if self._monitor_exclusive and self.screen().name() != monitor_name and win_info.get('monitor_hwnd', 'Unknown') != self.monitor_hwnd:
-            self.hide() 
+            self._set_no_window_or_hide()
         else:
             self._update_window_title(hwnd, win_info, event)
             
         # Check if the window title is in the list of ignored titles
         if(win_info['title'] in IGNORED_TITLES):
-            self.hide()
-
+            self._set_no_window_or_hide()
+            
     def _on_window_name_change_event(self, hwnd: int, event: WinEvent) -> None:
         if self._win_info and hwnd == self._win_info["hwnd"]:
             self._on_focus_change_event(hwnd, event)
@@ -174,16 +195,21 @@ class ActiveWindowWidget(BaseWidget):
             process = win_info['process']
             pid = process["pid"]
             class_name = win_info['class_name']
-
+            cache_key = (hwnd, title, pid, self.dpi)
+            
             if self._label_icon:
                 if event != WinEvent.WinEventOutOfContext:
                     self._update_retry_count = 0
-                if (hwnd, title, pid) in self._icon_cache:
-                    icon_img = self._icon_cache[(hwnd, title, pid)]
+                if cache_key in self._icon_cache:
+                    icon_img = self._icon_cache[cache_key]
                 else:
-                    icon_img = get_window_icon(hwnd, self.dpi)
+                    self.dpi = self.screen().devicePixelRatio()
+                    icon_img = get_window_icon(hwnd)
                     if icon_img:
-                        icon_img = icon_img.resize((int(self._label_icon_size * self.dpi), int(self._label_icon_size * self.dpi)), Image.LANCZOS).convert("RGBA")
+                        icon_img = icon_img.resize(
+                            (int(self._label_icon_size * self.dpi), int(self._label_icon_size * self.dpi)),
+                            Image.LANCZOS
+                        ).convert("RGBA")
                     else:
                         # UWP apps might need a moment to start under ApplicationFrameHost
                         # So we delay the detection, but only do it once.
@@ -196,10 +222,11 @@ class ActiveWindowWidget(BaseWidget):
                                 self._update_retry_count = 0
 
                     if not DEBUG:
-                        self._icon_cache[(hwnd, title, pid)] = icon_img
+                        self._icon_cache[cache_key] = icon_img
                 if icon_img:
                     qimage = QImage(icon_img.tobytes(), icon_img.width, icon_img.height, QImage.Format.Format_RGBA8888)
                     self.pixmap = QPixmap.fromImage(qimage)
+                    self.pixmap.setDevicePixelRatio(self.dpi)
                 else:
                     self.pixmap = None
 
@@ -214,7 +241,7 @@ class ActiveWindowWidget(BaseWidget):
                     win_info['title'] = truncated_title
                     self._window_title_text.setText(self._label_no_window)
                     if self._label_icon:
-                        self._window_icon_label.setText(self._label_no_window)
+                        self._window_icon_label.hide()
                     
                 self._win_info = win_info
                 self._update_text()

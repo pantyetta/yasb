@@ -2,11 +2,12 @@ import logging
 from settings import APP_BAR_TITLE
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QGridLayout, QFrame
 from PyQt6.QtGui import QScreen
-from PyQt6.QtCore import Qt, QRect, QEvent, QPropertyAnimation, QEasingCurve, QPoint
+from PyQt6.QtCore import Qt, QRect, QEvent, QPropertyAnimation, QEasingCurve, QPoint, QTimer
 from core.utils.utilities import is_valid_percentage_str, percent_to_float
 from core.utils.win32.utilities import get_monitor_hwnd
 from core.validation.bar import BAR_DEFAULTS
 from core.utils.win32.blurWindow import Blur
+import win32gui
 
 try:
     from core.utils.win32 import app_bar
@@ -22,6 +23,7 @@ class Bar(QWidget):
             bar_screen: QScreen,
             stylesheet: str,
             widgets: dict[str, list],
+            layouts: dict[str, dict[str, bool | str]],
             init: bool = False,
             class_name: str = BAR_DEFAULTS['class_name'],
             alignment: dict = BAR_DEFAULTS['alignment'],
@@ -42,6 +44,7 @@ class Bar(QWidget):
         self._padding = padding
         self._animation = animation
         self._is_dark_theme = None
+        self._layouts = layouts
         
         self.screen_name = self.screen().name()
         self.app_bar_edge = (
@@ -79,6 +82,7 @@ class Bar(QWidget):
                 Acrylic=blur_effect['acrylic'],
                 DarkMode=blur_effect['dark_mode'],
                 RoundCorners=blur_effect['round_corners'],
+                RoundCornersType=blur_effect['round_corners_type'],
                 BorderColor=blur_effect['border_color']
             )
 
@@ -87,9 +91,7 @@ class Bar(QWidget):
             self.animation_bar()
         self.show()
         
-        
 
-     
     @property
     def bar_id(self) -> str:
         return self._bar_id
@@ -149,31 +151,37 @@ class Bar(QWidget):
         bar_layout.setSpacing(0)
 
         for column_num, layout_type in enumerate(['left', 'center', 'right']):
+            config = self._layouts[layout_type]
             layout = QHBoxLayout()
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(0)
             layout_container = QFrame()
             layout_container.setProperty("class", f"container container-{layout_type}")
 
-            if layout_type in ["center", "right"]:
-                layout.addStretch()
+            # Add widgets
+            if layout_type in widgets:
+                for widget in widgets[layout_type]:
+                    widget.parent_layout_type = layout_type
+                    widget.bar_id = self.bar_id
+                    widget.monitor_hwnd = self.monitor_hwnd
+                    layout.addWidget(widget, 0)
 
-            for widget in widgets[layout_type]:
-               
-                widget.parent_layout_type = layout_type
-                widget.bar_id = self.bar_id
-                widget.monitor_hwnd = self.monitor_hwnd
-                layout.addWidget(widget, 0)
+            if config['alignment'] == "left" and config['stretch']:
+                layout.addStretch(1)
 
-            if layout_type in ["left", "center"]:
-                layout.addStretch()
+            elif config['alignment'] == "right" and config['stretch']:
+                layout.insertStretch(0, 1)
+
+            elif config['alignment'] == "center" and config['stretch']:
+                layout.insertStretch(0, 1) 
+                layout.addStretch(1)
 
             layout_container.setLayout(layout)
             bar_layout.addWidget(layout_container, 0, column_num)
- 
+
         self._bar_frame.setLayout(bar_layout)
-        
-        
+
+
     def animation_bar(self):
         self.final_pos = self.pos()
         if self._alignment['position'] == "top":
@@ -191,12 +199,51 @@ class Bar(QWidget):
         
     def showEvent(self, event):
         super().showEvent(event)
-        try:
-            self.animation.start()
-        except AttributeError:
-            logging.error("Animation not initialized.")
-        
-        
+        if self._animation['enabled']:
+            try:
+                self.animation.start()
+            except AttributeError:
+                logging.error("Animation not initialized.")
+        if not hasattr(self, "_fullscreen_timer") and self._window_flags['hide_on_fullscreen'] and self._window_flags['always_on_top']:
+            self._fullscreen_timer = QTimer(self)
+            self._fullscreen_timer.setInterval(500)
+            self._fullscreen_timer.timeout.connect(self.is_foreground_fullscreen)
+            self._fullscreen_timer.start()
+
+
+    def is_foreground_fullscreen(self):
+        """Check if the active foreground window is in fullscreen mode."""
+        hwnd = win32gui.GetForegroundWindow()
+        if not hwnd:
+            return
+
+        class_name = win32gui.GetClassName(hwnd)
+        if class_name in ("Progman", "WorkerW", "XamlWindow"):
+            return
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        window_rect = (left, top, right - left, bottom - top)
+
+        screen_geometry = self.screen().geometry()
+        screen_rect = (
+            screen_geometry.x(),
+            screen_geometry.y(),
+            screen_geometry.width(),
+            screen_geometry.height()
+        )
+
+        self.dpi = self.screen().devicePixelRatio()
+        scaled_screen_rect = screen_rect[:2] + tuple(round(dim * self.dpi) for dim in screen_rect[2:])
+        is_fullscreen = (window_rect == scaled_screen_rect)
+        if getattr(self, "_prev_fullscreen_state", None) == is_fullscreen:
+            return
+
+        self._prev_fullscreen_state = is_fullscreen
+        if is_fullscreen and self.isVisible():
+            self.hide()
+        elif not is_fullscreen and not self.isVisible():
+            self.show()
+
+
     def detect_os_theme(self) -> bool:
         try:
             import winreg

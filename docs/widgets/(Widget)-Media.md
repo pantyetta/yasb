@@ -10,6 +10,7 @@
 | `show_thumbnail`        | boolean | true    | Whether to show the media thumbnail.                                        |
 | `controls_only`         | boolean | false   | Whether to show only the media controls.                                    |
 | `controls_left`         | boolean | true    | Whether to position the controls on the left.                               |
+| `controls_hide`         | boolean | false   | Whether to hide the media controls buttons                                  |
 | `hide_empty`            | boolean | true    | Whether to hide the widget when there is no media information.              |
 | `thumbnail_alpha`       | integer | 50      | The alpha transparency value for the thumbnail.                             |
 | `thumbnail_padding`     | integer | 8       | The padding around the thumbnail.                                           |
@@ -19,7 +20,8 @@
 | `icons.next_track`      | string  | `\uf051`| Icon for the next track button.                                             |
 | `icons.play`            | string  | `\uf04b`| Icon for the play button.                                                   |
 | `icons.pause`           | string  | `\uf04c`| Icon for the pause button.                                                  |
-
+| `animation`         | dict    | `{'enabled': True, 'type': 'fadeInOut', 'duration': 200}`               | Animation settings for the widget.                                          |
+| `container_padding`  | dict | `{'top': 0, 'left': 0, 'bottom': 0, 'right': 0}`      | Explicitly set padding inside widget container. |
 ## Example Configuration
 
 ```yaml
@@ -39,6 +41,7 @@ media:
     show_thumbnail: true
     controls_only: false
     controls_left: true
+    controls_hide: false
     thumbnail_alpha: 80
     thumbnail_padding: 8
     thumbnail_corner_radius: 16
@@ -58,10 +61,13 @@ media:
 - **show_thumbnail:** Whether to show the media thumbnail.
 - **controls_only:** Whether to show only the media controls.
 - **controls_left:** Whether to place the media controls on the left.
+- **controls_hide:** Whether to hide the media controls buttons.
 - **thumbnail_alpha:** The alpha (transparency) value for the media thumbnail.
 - **thumbnail_padding:** The padding around the media thumbnail.
 - **thumbnail_corner_radius:** The corner radius for the media thumbnail. Set to 0 for square corners.
 - **icons:** Icons for the media controls.
+- **animation:** A dictionary specifying the animation settings for the widget. It contains three keys: `enabled`, `type`, and `duration`. The `type` can be `fadeInOut` and the `duration` is the animation duration in milliseconds.
+- **container_padding**: Explicitly set padding inside widget container. Use this option to set padding inside the widget container. You can set padding for top, left, bottom and right sides of the widget container.
 
 ## Example Style
 ```css

@@ -1,11 +1,10 @@
 import logging
-import os
 import sys
 import uuid
 from contextlib import suppress
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QScreen
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot, QProcess
 from core.bar import Bar
 from core.utils.widget_builder import WidgetBuilder
 from core.utils.utilities import get_screen_by_name
@@ -17,7 +16,8 @@ from settings import DEBUG
 class BarManager(QObject):
     styles_modified = pyqtSignal()
     config_modified = pyqtSignal()
- 
+    remove_tray_icon_signal = pyqtSignal()
+    
     def __init__(self, config: dict, stylesheet: str):
         super().__init__()
         self.config = config
@@ -53,8 +53,10 @@ class BarManager(QObject):
             logging.error(f"Error loading config: {e}")
             return
         if config and (config != self.config):
-            if any(config[key] != self.config[key] for key in ['bars', 'widgets', 'komorebi', 'debug','hide_taskbar']):
-                os.execl(sys.executable, sys.executable, *sys.argv)
+            if any(config[key] != self.config[key] for key in ['bars', 'widgets', 'komorebi', 'debug', 'hide_taskbar', 'env_file']):
+                self.remove_tray_icon_signal.emit()
+                QProcess.startDetached(sys.executable, sys.argv)
+                sys.exit()
             else:
                 self.config = config
             logging.info("Successfully loaded updated config and re-initialised all bars.")
@@ -62,7 +64,9 @@ class BarManager(QObject):
     @pyqtSlot(QScreen)
     def on_screens_update(self, _screen: QScreen) -> None:
         logging.info("Screens updated. Re-initialising all bars.")
-        os.execl(sys.executable, sys.executable, *sys.argv)
+        self.remove_tray_icon_signal.emit()
+        QProcess.startDetached(sys.executable, sys.argv)
+        sys.exit()
 
     def run_listeners_in_threads(self):
         for listener in self.widget_event_listeners:

@@ -1,6 +1,12 @@
 DEFAULTS = {
     'label': '\uf017 {%H:%M:%S}',
     'label_alt': '\uf017 {%d-%m-%y %H:%M:%S}',
+    'animation': {
+        'enabled': True,
+        'type': 'fadeInOut',
+        'duration': 200
+    },
+    'container_padding': {'top': 0, 'left': 0, 'bottom': 0, 'right': 0},
     'callbacks': {
         'on_left': 'toggle_label',
         'on_middle': 'do_nothing',
@@ -20,6 +26,48 @@ VALIDATION_SCHEMA = {
     'hide_empty': {
         'type': 'boolean',
         'default': False
+    },
+    'animation': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'enabled': {
+                'type': 'boolean',
+                'default': DEFAULTS['animation']['enabled']
+            },
+            'type': {
+                'type': 'string',
+                'default': DEFAULTS['animation']['type']
+            },
+            'duration': {
+                'type': 'integer',
+                'default': DEFAULTS['animation']['duration']
+            }
+        },
+        'default': DEFAULTS['animation']
+    },
+    'container_padding': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'top': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['top']
+            },
+            'left': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['left']
+            },
+            'bottom': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['bottom']
+            },
+            'right': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['right']
+            }
+        },
+        'default': DEFAULTS['container_padding']
     },
     'callbacks': {
         'type': 'dict',
@@ -68,6 +116,10 @@ VALIDATION_SCHEMA = {
         'type': 'boolean',
         'default': True
     },
+    'controls_hide': {
+        'type': 'boolean',
+        'default': False
+    },
     'thumbnail_alpha': {
         'type': 'integer',
         'default': 50,
@@ -86,6 +138,7 @@ VALIDATION_SCHEMA = {
         'min': 0,
         'max': 100
     },
+    
     'icons': {
         'type': 'dict',
         'schema': {

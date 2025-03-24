@@ -15,10 +15,16 @@ DEFAULTS = {
         'image_spacing': 5,
         'lazy_load': True,
         'lazy_load_fadein': 200,
-        'lazy_load_delay': 50,
-        'enable_cache': True
+        'lazy_load_delay': 0, # Deprecated
+        'enable_cache': False # Deprecated
     },
-    "run_after": []
+    "run_after": [],
+    'animation': {
+        'enabled': True,
+        'type': 'fadeInOut',
+        'duration': 200
+    },
+    'container_padding': {'top': 0, 'left': 0, 'bottom': 0, 'right': 0},
 }
 
 VALIDATION_SCHEMA = {
@@ -120,5 +126,47 @@ VALIDATION_SCHEMA = {
         "schema": {
             "type": "string"
         }
+    },
+    'animation': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'enabled': {
+                'type': 'boolean',
+                'default': DEFAULTS['animation']['enabled']
+            },
+            'type': {
+                'type': 'string',
+                'default': DEFAULTS['animation']['type']
+            },
+            'duration': {
+                'type': 'integer',
+                'default': DEFAULTS['animation']['duration']
+            }
+        },
+        'default': DEFAULTS['animation']
+    },
+    'container_padding': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'top': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['top']
+            },
+            'left': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['left']
+            },
+            'bottom': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['bottom']
+            },
+            'right': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['right']
+            }
+        },
+        'default': DEFAULTS['container_padding']
     }
 }

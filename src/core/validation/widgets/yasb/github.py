@@ -4,12 +4,34 @@ DEFAULTS = {
     'update_interval': 600,
     'token': "",
     'tooltip': True,
-    'max_notification':20,
+    'max_notification':30,
     'only_unread': False,
     'max_field_size': 100,
-    'menu_width': 400,
-    'menu_height': 400,
-    'menu_offset': 240
+    'menu': {
+        'blur': True,
+        'round_corners': True,
+        'round_corners_type': 'normal',
+        'border_color': 'System',
+        'alignment': 'right',
+        'direction': 'down',
+        'distance': 6, # deprecated
+        'offset_top': 6,
+        'offset_left': 0,
+    },
+    'icons': {
+        'issue': '\uf41b',
+        'pull_request': '\uea64',
+        'release': '\uea84',
+        'discussion': '\uf442',
+        'default': '\uea84',
+        'github_logo': '\uea84'
+    },
+    'animation': {
+        'enabled': True,
+        'type': 'fadeInOut',
+        'duration': 200
+    },
+    'container_padding': {'top': 0, 'left': 0, 'bottom': 0, 'right': 0}
 }
 
 VALIDATION_SCHEMA = {
@@ -48,16 +70,120 @@ VALIDATION_SCHEMA = {
         'type': 'integer',
         'default': DEFAULTS['max_field_size']
     },
-    'menu_width': {
-        'type': 'integer',
-        'default': DEFAULTS['menu_width']
+    'menu': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'blur': {
+                'type': 'boolean',
+                'default': DEFAULTS['menu']['blur']
+            },
+            'round_corners': {
+                'type': 'boolean',
+                'default': DEFAULTS['menu']['round_corners']
+            },
+            'round_corners_type': {
+                'type': 'string',
+                'default': DEFAULTS['menu']['round_corners_type']
+            },
+            'border_color': {
+                'type': 'string',
+                'default': DEFAULTS['menu']['border_color']
+            },
+            'alignment': {
+                'type': 'string',
+                'default': DEFAULTS['menu']['alignment']
+            },
+            'direction': {
+                'type': 'string',
+                'default': DEFAULTS['menu']['direction']
+            },
+            'distance': {
+                'type': 'integer',
+                'default': DEFAULTS['menu']['distance']
+            },
+            'offset_top': {
+                'type': 'integer',
+                'default': DEFAULTS['menu']['offset_top']
+            },
+            'offset_left': {
+                'type': 'integer',
+                'default': DEFAULTS['menu']['offset_left']
+            }
+        },
+        'default': DEFAULTS['menu']
     },
-    'menu_height': {
-        'type': 'integer',
-        'default': DEFAULTS['menu_height']
+    'icons': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'issue': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['issue']
+            },
+            'pull_request': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['pull_request']
+            },
+            'release': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['release']
+            },
+            'discussion': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['discussion']
+            },
+            'default': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['default']
+            },
+            'github_logo': {
+                'type': 'string',
+                'default': DEFAULTS['icons']['github_logo']
+            }
+        },
+        'default': DEFAULTS['icons']
     },
-    'menu_offset': {
-        'type': 'integer',
-        'default': DEFAULTS['menu_offset']
+    'animation': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'enabled': {
+                'type': 'boolean',
+                'default': DEFAULTS['animation']['enabled']
+            },
+            'type': {
+                'type': 'string',
+                'default': DEFAULTS['animation']['type']
+            },
+            'duration': {
+                'type': 'integer',
+                'default': DEFAULTS['animation']['duration']
+            }
+        },
+        'default': DEFAULTS['animation']
+    },
+    'container_padding': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'top': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['top']
+            },
+            'left': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['left']
+            },
+            'bottom': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['bottom']
+            },
+            'right': {
+                'type': 'integer',
+                'default': DEFAULTS['container_padding']['right']
+            }
+        },
+        'default': DEFAULTS['container_padding']
     }
 }

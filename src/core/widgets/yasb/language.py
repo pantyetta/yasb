@@ -4,6 +4,7 @@ from core.validation.widgets.yasb.language import VALIDATION_SCHEMA
 from PyQt6.QtWidgets import QLabel, QHBoxLayout, QWidget
 from PyQt6.QtCore import Qt
 import ctypes
+from core.utils.widgets.animation_manager import AnimationManager
 
 # Constants
 LOCALE_NAME_MAX_LENGTH = 85
@@ -11,8 +12,10 @@ LOCALE_SISO639LANGNAME = 0x59
 LOCALE_SISO3166CTRYNAME = 0x5A
 LOCALE_SLANGUAGE = 0x2
 LOCALE_SCOUNTRY = 0x6
+LOCALE_SNAME = 0x5c
 LOCALE_SNATIVECTRYNAME = 0x07
 LOCALE_SNATIVELANGNAME = 0x04
+
 # Define necessary ctypes structures and functions
 user32 = ctypes.WinDLL('user32', use_last_error=True)
 kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -24,18 +27,22 @@ class LanguageWidget(BaseWidget):
         label: str,
         label_alt: str,
         update_interval: int,
-        callbacks: dict[str, str],
+        animation: dict[str, str],
+        container_padding: dict[str, int],
+        callbacks: dict[str, str]
     ):
         super().__init__(int(update_interval * 1000), class_name="language-widget")
 
         self._show_alt_label = False
         self._label_content = label
         self._label_alt_content = label_alt
- 
+        self._animation = animation
+        self._padding = container_padding
+        
         # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(0, 0, 0, 0)
+        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
@@ -56,6 +63,8 @@ class LanguageWidget(BaseWidget):
         self.start_timer()
 
     def _toggle_label(self):
+        if self._animation['enabled']:
+            AnimationManager.animate(self, self._animation['type'], self._animation['duration'])
         self._show_alt_label = not self._show_alt_label
         for widget in self._widgets:
             widget.setVisible(not self._show_alt_label)
@@ -81,12 +90,11 @@ class LanguageWidget(BaseWidget):
                     label.setProperty("class", class_result)
                 else:
                     label = QLabel(part)
-                    label.setProperty("class", "label") 
+                    label.setProperty("class", "label alt" if is_alt else "label")
                 label.setAlignment(Qt.AlignmentFlag.AlignCenter)    
                 self._widget_container_layout.addWidget(label)
                 widgets.append(label)
                 if is_alt:
-                    label.setProperty("class", "label alt") 
                     label.hide()
                 else:
                     label.show()
@@ -126,10 +134,12 @@ class LanguageWidget(BaseWidget):
         hwnd = user32.GetForegroundWindow()
         # Get the thread id of the foreground window
         thread_id = user32.GetWindowThreadProcessId(hwnd, None)
-        # Get the keyboard layout for the thread
-        hkl = user32.GetKeyboardLayout(thread_id)
-        # Get the language identifier from the HKL
-        lang_id = hkl & 0xFFFF
+        # Get the active input locale identifier for the thread
+        input_locale_id = user32.GetKeyboardLayout(thread_id)
+        # Extract the low word (language identifier) and high word (keyboard layout identifier) from the active input locale identifier
+        lang_id = input_locale_id & 0xFFFF
+        layout_id = (input_locale_id >> 16) & 0xFFFF
+
         # Buffers for the language and country names
         lang_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
         country_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
@@ -137,6 +147,10 @@ class LanguageWidget(BaseWidget):
         full_country_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
         native_country_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
         native_lang_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+        layout_locale_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+        full_layout_locale_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+        layout_country_name = ctypes.create_unicode_buffer(LOCALE_NAME_MAX_LENGTH)
+
         # Get the ISO language name
         kernel32.GetLocaleInfoW(lang_id, LOCALE_SISO639LANGNAME, lang_name, LOCALE_NAME_MAX_LENGTH)
         # Get the ISO country name
@@ -147,8 +161,15 @@ class LanguageWidget(BaseWidget):
         kernel32.GetLocaleInfoW(lang_id, LOCALE_SCOUNTRY, full_country_name, LOCALE_NAME_MAX_LENGTH)
         # Get the native country name
         kernel32.GetLocaleInfoW(lang_id, LOCALE_SNATIVECTRYNAME, native_country_name, LOCALE_NAME_MAX_LENGTH)
-      
+        # Get the native language name
         kernel32.GetLocaleInfoW(lang_id, LOCALE_SNATIVELANGNAME, native_lang_name, LOCALE_NAME_MAX_LENGTH)
+        # Get the full name of the keyboard layout
+        kernel32.GetLocaleInfoW(layout_id, LOCALE_SNAME, layout_locale_name, LOCALE_NAME_MAX_LENGTH)
+        # Get the full language name of the keyboard layout
+        kernel32.GetLocaleInfoW(layout_id, LOCALE_SLANGUAGE, full_layout_locale_name, LOCALE_NAME_MAX_LENGTH)
+        # Get the full country name of the keyboard layout
+        kernel32.GetLocaleInfoW(layout_id, LOCALE_SCOUNTRY, layout_country_name, LOCALE_NAME_MAX_LENGTH)
+
         language_code = lang_name.value
         country_code = country_name.value
         full_name = f"{full_lang_name.value}"
@@ -157,5 +178,8 @@ class LanguageWidget(BaseWidget):
             'country_code': country_code,
             'full_name': full_name,
             'native_country_name': native_country_name.value,
-            'native_lang_name': native_lang_name.value
+            'native_lang_name': native_lang_name.value,
+            'layout_name': layout_locale_name.value,
+            'full_layout_name': full_layout_locale_name.value,
+            'layout_country_name': layout_country_name.value
         }

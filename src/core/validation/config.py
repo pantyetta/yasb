@@ -14,10 +14,11 @@ CONFIG_SCHEMA = {
         'default': False,
         'required': False,
     },
-    'hide_taskbar': {
-        'type': 'boolean',
-        'default': False,
+    'env_file': {
+        'type': 'string',
+        'nullable': True,
         'required': False,
+        'default': None,
     },
     'komorebi': {
         'type': 'dict',

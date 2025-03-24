@@ -7,24 +7,30 @@ from core.validation.widgets.yasb.custom import VALIDATION_SCHEMA
 from PyQt6.QtWidgets import QLabel, QHBoxLayout, QWidget
 from PyQt6.QtCore import Qt, pyqtSignal, QObject
 from core.utils.win32.system_function import function_map
+from core.utils.widgets.animation_manager import AnimationManager
 
 class CustomWorker(QObject):
     finished = pyqtSignal()
     data_ready = pyqtSignal(object)
 
-    def __init__(self, cmd, return_type, hide_empty):
+    def __init__(self, cmd, use_shell, encoding, return_type, hide_empty):
         super().__init__()
         self.cmd = cmd
+        self.use_shell = use_shell
+        self.encoding = encoding
         self.return_type = return_type
         self.hide_empty = hide_empty
 
     def run(self):
         exec_data = None
         if self.cmd:
-            proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,  shell=True)
+            proc = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,  shell=self.use_shell, encoding=self.encoding)
             output = proc.stdout.read()
             if self.return_type == "json":
-                exec_data = json.loads(output)
+                try:
+                    exec_data = json.loads(output)
+                except json.JSONDecodeError:
+                    exec_data = None
             else:
                 exec_data = output.decode('utf-8').strip()
         self.data_ready.emit(exec_data)
@@ -40,6 +46,8 @@ class CustomWidget(BaseWidget):
             label_max_length: int,
             exec_options: dict,
             callbacks: dict,
+            animation: dict[str, str],
+            container_padding: dict[str, int],
             class_name: str
     ):
         super().__init__(exec_options['run_interval'], class_name=f"custom-widget {class_name}")
@@ -47,15 +55,18 @@ class CustomWidget(BaseWidget):
         self._exec_data = None
         self._exec_cmd = exec_options['run_cmd'].split(" ") if exec_options.get('run_cmd', False) else None
         self._exec_return_type = exec_options['return_format']
+        self._exec_shell = exec_options['use_shell']
+        self._exec_encoding = exec_options['encoding']
         self._hide_empty = exec_options['hide_empty']
         self._show_alt_label = False
         self._label_content = label
         self._label_alt_content = label_alt
-        
+        self._animation = animation
+        self._padding = container_padding
         # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(0, 0, 0, 0)
+        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
@@ -79,6 +90,8 @@ class CustomWidget(BaseWidget):
             self.start_timer()
 
     def _toggle_label(self):
+        if self._animation['enabled']:
+            AnimationManager.animate(self, self._animation['type'], self._animation['duration'])
         self._show_alt_label = not self._show_alt_label
         for widget in self._widgets:
             widget.setVisible(not self._show_alt_label)
@@ -139,9 +152,11 @@ class CustomWidget(BaseWidget):
                         active_widgets[widget_index].setText(self._truncate_label(part.format(data=self._exec_data)))
                     if self._hide_empty:
                         if self._exec_data:
-                            active_widgets[widget_index].show()
+                            self.setVisible(True)
+                            #active_widgets[widget_index].show()
                         else:
-                            active_widgets[widget_index].hide()
+                            self.setVisible(False)
+                            #active_widgets[widget_index].hide()
                     widget_index += 1
         except Exception:
             active_widgets[widget_index].setText(self._truncate_label(part))
@@ -149,7 +164,7 @@ class CustomWidget(BaseWidget):
         
     def _exec_callback(self):
         if self._exec_cmd:
-            worker = CustomWorker(self._exec_cmd, self._exec_return_type, self._hide_empty)
+            worker = CustomWorker(self._exec_cmd, self._exec_shell, self._exec_encoding, self._exec_return_type, self._hide_empty)
             worker_thread = threading.Thread(target=worker.run)
             worker.data_ready.connect(self._handle_exec_data)
             worker.finished.connect(worker.deleteLater)
@@ -175,4 +190,4 @@ class CustomWidget(BaseWidget):
         if cmd in function_map:
             function_map[cmd]()
         else:
-            subprocess.Popen([cmd, *cmd_args] if cmd_args else [cmd], shell=True)
+            subprocess.Popen([cmd, *cmd_args] if cmd_args else [cmd], shell=self._exec_shell, encoding=self._exec_encoding)

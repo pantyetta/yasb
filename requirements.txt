@@ -1,7 +1,6 @@
 PyQt6==6.7.1
 PyQt6_sip
-Cerberus
-cssutils
+cerberus
 humanize
 psutil
 pytz
@@ -10,11 +9,13 @@ PyYAML
 tzlocal
 watchdog
 winsdk
-pyquery
 pycaw
 winshell
 pillow
 qasync
 requests
 obs-websocket-py
-git+https://github.com/amnweb/pyvda.git
+pyvda
+win11toast
+python-dotenv
+git+https://github.com/amnweb/screen_brightness_control.git

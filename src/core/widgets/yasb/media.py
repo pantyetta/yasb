@@ -6,6 +6,7 @@ from PIL.ImageDraw import ImageDraw
 from PIL.ImageQt import QPixmap
 from PyQt6 import QtCore
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QWheelEvent
 from PIL.ImageQt import ImageQt
 from winsdk.windows.media.control import GlobalSystemMediaTransportControlsSessionPlaybackInfo
 
@@ -13,8 +14,7 @@ from core.utils.win32.media import WindowsMedia
 from core.widgets.base import BaseWidget
 from core.validation.widgets.yasb.media import VALIDATION_SCHEMA
 from PyQt6.QtWidgets import QLabel, QGridLayout, QHBoxLayout, QWidget
-from core.widgets.yasb.applications import ClickableLabel
-
+from core.utils.widgets.animation_manager import AnimationManager
 
 class MediaWidget(BaseWidget):
     validation_schema = VALIDATION_SCHEMA
@@ -23,12 +23,24 @@ class MediaWidget(BaseWidget):
     _media_info_signal = QtCore.pyqtSignal(object)
     _session_status_signal = QtCore.pyqtSignal(bool)
 
-    def __init__(self, label: str, label_alt: str, hide_empty: bool, callbacks: dict[str, str],
-                 max_field_size: dict[str, int], show_thumbnail: bool, controls_only: bool, controls_left: bool,
-                 thumbnail_alpha: int,
-                 thumbnail_padding: int,
-                 thumbnail_corner_radius: int,
-                 icons: dict[str, str]):
+    def __init__(
+            self,
+            label: str,
+            label_alt: str,
+            hide_empty: bool,
+            callbacks: dict[str, str],
+            max_field_size: dict[str, int],
+            show_thumbnail: bool,
+            controls_only: bool,
+            controls_left: bool,
+            controls_hide: bool,
+            thumbnail_alpha: int,
+            thumbnail_padding: int,
+            thumbnail_corner_radius: int,
+            icons: dict[str, str],
+            animation: dict[str, str],
+            container_padding: dict[str, int]
+        ):
         super().__init__(class_name="media-widget")
         self._label_content = label
         self._label_alt_content = label_alt
@@ -39,14 +51,16 @@ class MediaWidget(BaseWidget):
         self._media_button_icons = icons
         self._controls_only = controls_only
         self._controls_left = controls_left
+        self._controls_hide = controls_hide
         self._thumbnail_padding = thumbnail_padding
         self._thumbnail_corner_radius = thumbnail_corner_radius
         self._hide_empty = hide_empty
-
+        self._animation = animation
+        self._padding = container_padding
         # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(0, 0, 0, 0)
+        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
@@ -146,17 +160,18 @@ class MediaWidget(BaseWidget):
     @QtCore.pyqtSlot(GlobalSystemMediaTransportControlsSessionPlaybackInfo)
     def _on_playback_info_changed(self, playback_info: GlobalSystemMediaTransportControlsSessionPlaybackInfo):
         # Set play-pause state icon
-        self._play_label.setText(self._media_button_icons['pause' if playback_info.playback_status == 4 else 'play'])
+        if not self._controls_hide:
+            self._play_label.setText(self._media_button_icons['pause' if playback_info.playback_status == 4 else 'play'])
 
-        enabled_if = lambda enabled: "disabled" if not enabled else ""
-        self._prev_label.setProperty("class", f"btn prev {enabled_if(playback_info.controls.is_previous_enabled)}")
-        self._play_label.setProperty("class", f"btn play {enabled_if(playback_info.controls.is_play_pause_toggle_enabled)}")
-        self._next_label.setProperty("class", f"btn next {enabled_if(playback_info.controls.is_next_enabled)}")
+            enabled_if = lambda enabled: "disabled" if not enabled else ""
+            self._prev_label.setProperty("class", f"btn prev {enabled_if(playback_info.controls.is_previous_enabled)}")
+            self._play_label.setProperty("class", f"btn play {enabled_if(playback_info.controls.is_play_pause_toggle_enabled)}")
+            self._next_label.setProperty("class", f"btn next {enabled_if(playback_info.controls.is_next_enabled)}")
 
-        # Refresh style sheets
-        self._prev_label.setStyleSheet('')
-        self._play_label.setStyleSheet('')
-        self._next_label.setStyleSheet('')
+            # Refresh style sheets
+            self._prev_label.setStyleSheet('')
+            self._play_label.setStyleSheet('')
+            self._next_label.setStyleSheet('')
 
     @QtCore.pyqtSlot(object) # None or dict
     def _on_media_properties_changed(self, media_info: Optional[dict[str, Any]]):
@@ -177,6 +192,11 @@ class MediaWidget(BaseWidget):
 
         # If we don't want the thumbnail, stop here
         if not self._show_thumbnail:
+            return
+
+        # If no media in session, hide thumbnail and stop here
+        if media_info['thumbnail'] is None and not media_info['title']:
+            self._thumbnail_label.hide()
             return
 
         # Only update the thumbnail if the title/artist changes or if we did a toggle (resize)
@@ -225,21 +245,39 @@ class MediaWidget(BaseWidget):
             return text
 
     def _create_media_button(self, icon, action):
-        label = ClickableLabel(self)
-        label.setProperty("class", "btn")
-        label.setText(icon)
-        label.data = action
-        self._widget_container_layout.addWidget(label)
-        return label
+        if not self._controls_hide:
+            label = ClickableLabel(self)
+            label.setProperty("class", "btn")
+            label.setText(icon)
+            label.data = action
+            self._widget_container_layout.addWidget(label)
+            return label
 
     def _create_media_buttons(self):
-        return (self._create_media_button(self._media_button_icons['prev_track'], WindowsMedia.prev),
-                self._create_media_button(
-            self._media_button_icons['play'], WindowsMedia.play_pause), self._create_media_button(
-            self._media_button_icons['next_track'], WindowsMedia.next))
+        return (self._create_media_button(self._media_button_icons['prev_track'], WindowsMedia().prev),
+                self._create_media_button(self._media_button_icons['play'], WindowsMedia().play_pause),
+                self._create_media_button( self._media_button_icons['next_track'], WindowsMedia().next))
 
     def execute_code(self, func):
         try:
             func()
         except Exception as e:
             logging.error(f"Error executing code: {e}")
+
+    def wheelEvent(self, event: QWheelEvent):
+        if event.angleDelta().y() > 0:
+            self.media.switch_session(+1) # Next
+        elif event.angleDelta().y() < 0:
+            self.media.switch_session(-1) # Prev
+            
+class ClickableLabel(QLabel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.parent_widget = parent
+        self.data = None 
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.data:
+            if self.parent_widget._animation['enabled']:
+                AnimationManager.animate(self, self.parent_widget._animation['type'], self.parent_widget._animation['duration'])
+            self.parent_widget.execute_code(self.data)

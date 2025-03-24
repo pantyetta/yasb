@@ -1,12 +1,13 @@
 import logging
-from PyQt6.QtWidgets import QPushButton, QWidget, QHBoxLayout
-from PyQt6.QtCore import pyqtSignal, Qt
+from PyQt6.QtWidgets import QPushButton, QWidget, QHBoxLayout, QInputDialog, QFileDialog
+from PyQt6.QtCore import pyqtSignal, Qt, QTimer
 from PyQt6.QtGui import QCursor
 from core.widgets.base import BaseWidget
 from core.validation.widgets.yasb.windows_desktops import VALIDATION_SCHEMA
 from core.event_service import EventService
-from pyvda import VirtualDesktop, get_virtual_desktops
-
+from pyvda import VirtualDesktop, get_virtual_desktops, set_wallpaper_for_all_desktops
+from core.utils.utilities import ContextMenu, is_windows_10
+    
 class WorkspaceButton(QPushButton):
     def __init__(self, workspace_index: int, label: str = None, active_label: str = None, parent=None):
         super().__init__(parent)
@@ -19,11 +20,24 @@ class WorkspaceButton(QPushButton):
         self.clicked.connect(self.activate_workspace)
         self.parent_widget = parent
         self.workspace_animation = self.parent_widget._switch_workspace_animation
+        self.animation = self.parent_widget._animation
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-       
+        
+    def update_visible_buttons(self):
+        visible_buttons = [btn for btn in self.parent_widget._workspace_buttons if btn.isVisible()]
+        for index, button in enumerate(visible_buttons):
+            current_class = button.property("class")
+            new_class = ' '.join([cls for cls in current_class.split() if not cls.startswith('button-')])
+            new_class = f"{new_class} button-{index + 1}"
+            button.setProperty("class", new_class)
+            button.setStyleSheet('')
+        if self.animation:
+            self.animate_buttons()
+            
     def activate_workspace(self):
         try:
-            VirtualDesktop(self.workspace_index).go(self.workspace_animation)
+            #VirtualDesktop(self.workspace_index).go(self.workspace_animation)
+            VirtualDesktop(self.workspace_index).go()
             if isinstance(self.parent_widget, WorkspaceWidget):
                 # Emit event to update desktops on all monitors
                 self.parent_widget._event_service.emit_event(
@@ -33,7 +47,125 @@ class WorkspaceButton(QPushButton):
         except Exception:
             logging.exception(f"Failed to focus desktop at index {self.workspace_index}")
 
+    def animate_buttons(self, duration=200, step=120):
+        #Store the initial width if not already stored
+        #we need this to animate the width back to the initial width
+        if not hasattr(self, '_initial_width'):
+            self._initial_width = self.width()
 
+        self._current_width = self.width()
+        target_width = self.sizeHint().width()
+
+        step_duration = int(duration / step)
+        width_increment = (target_width - self._current_width) / step
+
+        self._current_step = 0
+
+        def update_width():
+            if self._current_step < step:
+                self._current_width += width_increment
+                self.setFixedWidth(int(self._current_width))
+                self._current_step += 1
+            else:
+                self._animation_timer.stop()
+                self.setFixedWidth(target_width)
+
+        # Stop any existing timer before starting a new one to prevent conflicts
+        if hasattr(self, '_animation_timer') and self._animation_timer.isActive():
+            self._animation_timer.stop()
+
+        self._animation_timer = QTimer()
+        self._animation_timer.timeout.connect(update_width)
+        self._animation_timer.start(step_duration)
+        
+    def contextMenuEvent(self, event):
+        menu = ContextMenu(self)
+        menu.setProperty("class", "context-menu")
+        rename_action = menu.addAction("Rename")
+        delete_action = menu.addAction("Delete")
+        menu.addSeparator() 
+        create_action = menu.addAction("Create New Desktop")
+        if not is_windows_10():
+            menu.addSeparator() 
+            set_wallpaper_action = menu.addAction("Set Wallpaper On This Desktop")
+            set_wallpaper_action_all = menu.addAction("Set Wallpaper On All Desktops")
+
+        rename_action.triggered.connect(self.rename_desktop)
+        delete_action.triggered.connect(self.delete_desktop)
+        create_action.triggered.connect(self.create_new_desktop)
+        if not is_windows_10():
+            set_wallpaper_action.triggered.connect(self.set_wallpaper)
+            set_wallpaper_action_all.triggered.connect(self.set_wallpaper_all)
+        
+        menu.exec(self.mapToGlobal(event.pos()))
+
+
+    def set_wallpaper(self):
+        image_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Wallpaper Image",
+            "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif)"
+        )
+        if image_path:
+            try:
+                VirtualDesktop(self.workspace_index).set_wallpaper(image_path)
+            except Exception as e:
+                logging.exception(f"Failed to set wallpaper: {e}")
+ 
+    def set_wallpaper_all(self):
+        image_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Wallpaper Image",
+            "",
+            "Images (*.png *.jpg *.jpeg *.bmp *.gif)"
+        )
+        if image_path:
+            try:
+                set_wallpaper_for_all_desktops(image_path)
+            except Exception as e:
+                logging.exception(f"Failed to set wallpaper for all desktops: {e}")
+
+    def rename_desktop(self):
+        dialog = QInputDialog(self)     
+        dialog.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint)
+        dialog.setWindowTitle("Rename This Desktop")
+        dialog.setProperty("class", "rename-dialog")
+        dialog.setLabelText("Enter name for this desktop")        
+        # Set the initial text value to the current desktop name or fallback to its index
+        current_name = VirtualDesktop(self.workspace_index).name.strip()
+        if not current_name:
+            current_name = str(self.workspace_index)
+        dialog.setTextValue(current_name)
+        dialog.move(QCursor.pos())
+        ok = dialog.exec()
+        new_name = dialog.textValue().strip()
+        if ok and new_name:
+            try:
+                VirtualDesktop(self.workspace_index).rename(new_name)
+                if isinstance(self.parent_widget, WorkspaceWidget):
+                    self.parent_widget.on_update_desktops()
+            except Exception as e:
+                logging.exception(f"Failed to rename desktop: {e}")
+        else:
+            logging.info("No name entered. Rename cancelled.")
+
+    def delete_desktop(self):
+        try:
+            VirtualDesktop(self.workspace_index).remove()
+            if isinstance(self.parent_widget, WorkspaceWidget):
+                self.parent_widget.on_update_desktops()
+        except Exception as e:
+            logging.exception(f"Failed to delete desktop: {e}")
+        
+    def create_new_desktop(self):
+        try:
+            VirtualDesktop.create()
+            if isinstance(self.parent_widget, WorkspaceWidget):
+                self.parent_widget.on_update_desktops()
+        except Exception as e:
+            logging.exception("Failed to create new desktop", exc_info=e)
+            
 class WorkspaceWidget(BaseWidget):
     d_signal_virtual_desktop_changed = pyqtSignal(dict)
     d_signal_virtual_desktop_update  = pyqtSignal(dict)
@@ -43,6 +175,7 @@ class WorkspaceWidget(BaseWidget):
             label_workspace_btn: str,
             label_workspace_active_btn: str,
             switch_workspace_animation: bool,
+            animation: bool,
             container_padding: dict,
     ):
         super().__init__(class_name="windows-desktops")
@@ -58,6 +191,7 @@ class WorkspaceWidget(BaseWidget):
         self._label_workspace_active_btn = label_workspace_active_btn
         self._padding = container_padding
         self._switch_workspace_animation = switch_workspace_animation
+        self._animation = animation
         self._virtual_desktops = range(1, len(get_virtual_desktops()) + 1)
         self._prev_workspace_index = None
         self._curr_workspace_index = VirtualDesktop.current().number
@@ -99,6 +233,13 @@ class WorkspaceWidget(BaseWidget):
             self._virtual_desktops = self._virtual_desktops_check
             self._curr_workspace_index = self._curr_workspace_index_check
             self._add_or_remove_buttons()
+        # Refresh names for all existing buttons
+        for button in self._workspace_buttons:
+            ws_label, ws_active_label = self._get_workspace_label(button.workspace_index)
+            button.default_label = ws_label
+            button.active_label = ws_active_label
+            button.workspace_name = VirtualDesktop(button.workspace_index).name
+            self._update_button(button)
             
     def _clear_container_layout(self):
         for i in reversed(range(self._workspace_container_layout.count())):
@@ -108,14 +249,15 @@ class WorkspaceWidget(BaseWidget):
 
     def _update_button(self, workspace_btn: WorkspaceButton) -> None:  
         if workspace_btn.workspace_index == self._curr_workspace_index:
-            workspace_btn.setProperty("class", "ws-btn-active")
+            workspace_btn.setProperty("class", "ws-btn active")
             workspace_btn.setStyleSheet('')
             workspace_btn.setText(workspace_btn.active_label)
         else:
             workspace_btn.setProperty("class", "ws-btn")
             workspace_btn.setStyleSheet('')
             workspace_btn.setText(workspace_btn.default_label)
- 
+        QTimer.singleShot(0, workspace_btn.update_visible_buttons)
+    
     def _add_or_remove_buttons(self) -> None:
         changes_made = False
         current_indices = set(self._virtual_desktops)
@@ -146,16 +288,22 @@ class WorkspaceWidget(BaseWidget):
         if changes_made:
             self._workspace_buttons.sort(key=lambda btn: btn.workspace_index)
             self._clear_container_layout()
-            
             for workspace_btn in self._workspace_buttons:
                 self._workspace_container_layout.addWidget(workspace_btn)
 
+ 
+
     def _get_workspace_label(self, workspace_index):
+        ws_name = VirtualDesktop(workspace_index).name
+        if not ws_name or not ws_name.strip():
+            ws_name = f"{workspace_index}"
         label = self._label_workspace_btn.format(
-            index=workspace_index
+            index=workspace_index,
+            name=ws_name
         )
         active_label = self._label_workspace_active_btn.format(
-            index=workspace_index
+            index=workspace_index,
+            name=ws_name
         )
         return label, active_label
 

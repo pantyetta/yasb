@@ -3,12 +3,14 @@ BAR_DEFAULTS = {
     'screens': ['*'],
     'class_name': 'yasb-bar',
     'alignment': {'position': 'top', 'center': False},
-    'blur_effect': {'enabled': False, 'dark_mode': False, 'acrylic': False,'round_corners': False,'border_color': "System"},
+    'blur_effect': {'enabled': False, 'dark_mode': False, 'acrylic': False,'round_corners': False,'round_corners_type':'normal','border_color': "System"},
     'animation': {'enabled': True, 'duration': 500},
-    'window_flags': {'always_on_top': False, 'windows_app_bar': False},
+    'window_flags': {'always_on_top': False, 'windows_app_bar': False, 'hide_on_fullscreen': False},
     'dimensions': {'width': '100%', 'height': 30},
     'padding': {'top': 0, 'left': 0, 'bottom': 0, 'right': 0},
-    'widgets': {'left': [], 'center': [], 'right': []}
+    'widgets': {'left': [], 'center': [], 'right': []},
+    'layouts': {'left': {'alignment': 'left','stretch': True},'center': {'alignment': 'center','stretch': True},'right': {'alignment': 'right','stretch': True}
+    }
 }
 
 BAR_SCHEMA = {
@@ -65,6 +67,11 @@ BAR_SCHEMA = {
                     'type': 'boolean',
                     'default': BAR_DEFAULTS['blur_effect']['round_corners']
                 },
+                'round_corners_type': {
+                    'type': 'string',
+                    'allowed': ['normal', 'small'],
+                    'default': BAR_DEFAULTS['blur_effect']['round_corners_type']
+                },
                 'border_color': {
                     'type': 'string',
                     'default': BAR_DEFAULTS['blur_effect']['border_color']
@@ -98,6 +105,10 @@ BAR_SCHEMA = {
                 'windows_app_bar': {
                     'type': 'boolean',
                     'default': BAR_DEFAULTS['window_flags']['windows_app_bar']
+                },
+                'hide_on_fullscreen': {
+                    'type': 'boolean',
+                    'default': BAR_DEFAULTS['window_flags']['hide_on_fullscreen']
                 }
             },
             'default': BAR_DEFAULTS['window_flags']
@@ -168,6 +179,57 @@ BAR_SCHEMA = {
                 }
             },
             'default': BAR_DEFAULTS['widgets']
+        },
+        'layouts': {
+            'type': 'dict',
+            'schema': {
+                'left': {
+                    'type': 'dict',
+                    'schema': {
+                        'alignment': {
+                            'type': 'string',
+                            'allowed': ['left', 'center', 'right'],
+                            'default': BAR_DEFAULTS['layouts']['left']['alignment']
+                        },
+                        'stretch': {
+                            'type': 'boolean',
+                            'default': BAR_DEFAULTS['layouts']['left']['stretch']
+                        }
+                    },
+                    'default': BAR_DEFAULTS['layouts']['left']
+                },
+                'center': {
+                    'type': 'dict',
+                    'schema': {
+                        'alignment': {
+                            'type': 'string',
+                            'allowed': ['left', 'center', 'right'],
+                            'default': BAR_DEFAULTS['layouts']['center']['alignment']
+                        },
+                        'stretch': {
+                            'type': 'boolean',
+                            'default': BAR_DEFAULTS['layouts']['center']['stretch']
+                        }
+                    },
+                    'default': BAR_DEFAULTS['layouts']['center']
+                },
+                'right': {
+                    'type': 'dict',
+                    'schema': {
+                        'alignment': {
+                            'type': 'string',
+                            'allowed': ['left', 'center', 'right'],
+                            'default': BAR_DEFAULTS['layouts']['right']['alignment']
+                        },
+                        'stretch': {
+                            'type': 'boolean',
+                            'default': BAR_DEFAULTS['layouts']['right']['stretch']
+                        }
+                    },
+                    'default': BAR_DEFAULTS['layouts']['right']
+                }
+            },
+            'default': BAR_DEFAULTS['layouts']
         }
     },
     'default': BAR_DEFAULTS

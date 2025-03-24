@@ -7,13 +7,15 @@ import sys
 from pathlib import Path
 import subprocess
 import winshell
-from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QMessageBox
+from PyQt6.QtWidgets import QSystemTrayIcon, QMenu, QMessageBox, QApplication
 from PyQt6.QtGui import QIcon, QGuiApplication
-from PyQt6.QtCore import QCoreApplication, QSize, Qt 
+from PyQt6.QtCore import QCoreApplication, QSize, Qt, pyqtSlot, QProcess, QEvent
 from core.bar_manager import BarManager
 from settings import GITHUB_URL, SCRIPT_PATH, APP_NAME, APP_NAME_FULL, DEFAULT_CONFIG_DIRECTORY, GITHUB_THEME_URL, BUILD_VERSION
 from core.config import get_config
 from core.console import WindowShellDialog
+from core.utils.cli_client import CliPipeHandler
+import threading
 
 OS_STARTUP_FOLDER = os.path.join(os.environ['APPDATA'], r'Microsoft\Windows\Start Menu\Programs\Startup')
 VBS_PATH = os.path.join(SCRIPT_PATH, 'yasb.vbs')
@@ -34,7 +36,24 @@ class TrayIcon(QSystemTrayIcon):
         self._load_context_menu()
         self.setToolTip(APP_NAME)
         self._load_config()
-        
+        self._bar_manager.remove_tray_icon_signal.connect(self.remove_tray_icon)
+        # Start the CLI pipe server if the executable exists, if running from source, the server will not start
+        if os.path.exists(EXE_PATH):
+            self.cli_pipi_handler = CliPipeHandler(self.stop_or_reload_application)
+            self.start_cli_server()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            if self.menu and self.menu.isVisible():
+                global_pos = event.globalPosition().toPoint()
+                all_menus = [self.menu]
+                all_menus += [act.menu() for act in self.menu.actions() if act.menu() and act.menu().isVisible()]
+                if not any(m.geometry().contains(global_pos) for m in all_menus):
+                    self.menu.hide()
+                    self.menu.deleteLater()
+                    return True
+        return super().eventFilter(obj, event)
+    
     def _load_config(self):
         try:
             config = get_config(show_error_dialog=True)
@@ -45,6 +64,22 @@ class TrayIcon(QSystemTrayIcon):
             self.komorebi_start = config['komorebi']["start_command"]
             self.komorebi_stop = config['komorebi']["stop_command"]
             self.komorebi_reload = config['komorebi']["reload_command"]
+
+    def start_cli_server(self):
+        """
+        Start the CLI pipe server in a separate thread.
+        """
+        server_thread = threading.Thread(target=self.cli_pipi_handler.start_cli_pipe_server, daemon=True)
+        server_thread.start()
+
+    def stop_or_reload_application(self, reload=False):
+        """
+        Stop or reload the application from the CLI.
+        """
+        if reload:
+            self.reload_action.trigger()
+        else:
+            self._exit_application()
             
     def _load_favicon(self):
         # Get the current directory of the script
@@ -53,8 +88,9 @@ class TrayIcon(QSystemTrayIcon):
         self.setIcon(self._icon)
         
     def _load_context_menu(self):
-        menu = QMenu()
-        menu.setWindowModality(Qt.WindowModality.WindowModal)
+        self.menu = QMenu()
+        self.menu.setWindowModality(Qt.WindowModality.WindowModal)
+        
         style_sheet = """
         QMenu {
             background-color: #26292b;
@@ -86,27 +122,28 @@ class TrayIcon(QSystemTrayIcon):
             padding-right:24px;
         }
         """
-        menu.setStyleSheet(style_sheet)
+        self.menu.setStyleSheet(style_sheet)
         
-        github_action = menu.addAction("Visit GitHub")
+        github_action = self.menu.addAction("Visit GitHub")
         github_action.triggered.connect(self._open_docs_in_browser)
         
-        open_config_action = menu.addAction("Open Config")
+        open_config_action = self.menu.addAction("Open Config")
         open_config_action.triggered.connect(self._open_config)
         if os.path.exists(THEME_EXE_PATH):
-            yasb_themes_action = menu.addAction("Get Themes")
+            yasb_themes_action = self.menu.addAction("Get Themes")
             yasb_themes_action.triggered.connect(lambda: os.startfile(THEME_EXE_PATH))
         
-        reload_action = menu.addAction("Reload YASB")
+        reload_action = self.menu.addAction("Reload YASB")
         reload_action.triggered.connect(self._reload_application)
-
-        menu.addSeparator()
-        debug_menu = menu.addMenu("Debug")
+        self.reload_action = reload_action
+        
+        self.menu.addSeparator()
+        debug_menu = self.menu.addMenu("Debug")
         info_action = debug_menu.addAction("Information")
         info_action.triggered.connect(self._show_info)
-        menu.addSeparator()
+        self.menu.addSeparator()
         if self.is_komorebi_installed():
-            komorebi_menu = menu.addMenu("Komorebi")
+            komorebi_menu = self.menu.addMenu("Komorebi")
             start_komorebi = komorebi_menu.addAction("Start Komorebi")
             start_komorebi.triggered.connect(self._start_komorebi)
             
@@ -116,25 +153,37 @@ class TrayIcon(QSystemTrayIcon):
             reload_komorebi = komorebi_menu.addAction("Reload Komorebi")
             reload_komorebi.triggered.connect(self._reload_komorebi)
             
-            menu.addSeparator()
+            self.menu.addSeparator()
 
         if self.is_autostart_enabled():
-            disable_startup_action = menu.addAction("Disable Autostart")
+            disable_startup_action = self.menu.addAction("Disable Autostart")
             disable_startup_action.triggered.connect(self._disable_startup)
         else:
-            enable_startup_action = menu.addAction("Enable Autostart")
+            enable_startup_action = self.menu.addAction("Enable Autostart")
             enable_startup_action.triggered.connect(self._enable_startup)
       
         logs_action = debug_menu.addAction("Logs")
         logs_action.triggered.connect(self._open_logs)
 
-        about_action = menu.addAction("About")
+        about_action = self.menu.addAction("About")
         about_action.triggered.connect(self._show_about_dialog)
         
-        exit_action = menu.addAction("Exit")
+        exit_action = self.menu.addAction("Exit")
         exit_action.triggered.connect(self._exit_application)
         
-        self.setContextMenu(menu)
+        self.setContextMenu(self.menu)
+        # Connect the activated signal to show the menu
+        self.activated.connect(lambda reason: self.menu.activateWindow() if reason == QSystemTrayIcon.ActivationReason.Context else None)
+
+    @pyqtSlot()
+    def remove_tray_icon(self):
+        """
+        Remove the tray icon from the system tray.
+        """
+        try:
+            self.deleteLater()
+        except Exception as e:
+            logging.error(f"Error removing tray icon: {e}")
 
     def is_autostart_enabled(self):
         return os.path.exists(os.path.join(OS_STARTUP_FOLDER, SHORTCUT_FILENAME))
@@ -177,33 +226,48 @@ class TrayIcon(QSystemTrayIcon):
             logging.error(f"Failed to open config directory: {e}")
 
     def _start_komorebi(self):
-        try:
-            subprocess.run(self.komorebi_start, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
-        except Exception as e:
-            logging.error(f"Failed to start komorebi: {e}")
+        def run_komorebi_start():
+            try:
+                subprocess.run(self.komorebi_start, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
+            except Exception as e:
+                logging.error(f"Failed to start komorebi: {e}")
+        threading.Thread(target=run_komorebi_start).start()
 
     def _stop_komorebi(self):
-        try:
-            subprocess.run(self.komorebi_stop, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
-        except Exception as e:
-            logging.error(f"Failed to stop komorebi: {e}")
-
+        def run_komorebi_stop():
+            try:
+                subprocess.run(self.komorebi_stop, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
+            except Exception as e:
+                logging.error(f"Failed to stop komorebi: {e}")
+        threading.Thread(target=run_komorebi_stop).start()
+        
     def _reload_komorebi(self):
-        try:
-            subprocess.run(self.komorebi_reload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
-        except Exception as e:
-            logging.error(f"Failed to reload komorebi: {e}")
+        def run_komorebi_reload():
+            try:
+                subprocess.run(self.komorebi_reload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True)
+            except Exception as e:
+                logging.error(f"Failed to reload komorebi: {e}")
+        threading.Thread(target=run_komorebi_reload).start()
 
     def _reload_application(self):
-        logging.info("Reloading Application...")
-        os.execl(sys.executable, sys.executable, *sys.argv)
+        try:
+            self.remove_tray_icon()
+            QApplication.processEvents()
+            logging.info("Reloading Application...")
+            QProcess.startDetached(sys.executable, sys.argv)
+            QCoreApplication.exit(0)
+        except Exception as e:
+            logging.error(f"Error during reload: {e}")
+            os._exit(0)
 
     def _exit_application(self):
-        logging.info("Exiting Application from tray...")
+        self.remove_tray_icon()
+        logging.info("Exiting Application...")
         try:
             QCoreApplication.exit(0)
         except:
             os._exit(0)
+        
             
     def _open_docs_in_browser(self):
         webbrowser.open(self._docs_url)

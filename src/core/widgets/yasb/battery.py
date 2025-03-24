@@ -7,6 +7,7 @@ from core.validation.widgets.yasb.battery import VALIDATION_SCHEMA
 from PyQt6.QtWidgets import QLabel, QHBoxLayout, QWidget
 from PyQt6.QtCore import Qt
 from typing import Union
+from core.utils.widgets.animation_manager import AnimationManager
 
 class BatteryWidget(BaseWidget):
     validation_schema = VALIDATION_SCHEMA
@@ -19,7 +20,9 @@ class BatteryWidget(BaseWidget):
             charging_options: dict[str, Union[str, bool]],
             status_thresholds: dict[str, int],
             status_icons: dict[str, str],
-            callbacks: dict[str, str]
+            animation: dict[str, str],
+            callbacks: dict[str, str],
+            container_padding: dict[str, int],
     ):
         super().__init__(update_interval, class_name="battery-widget")
         self._time_remaining_natural = time_remaining_natural
@@ -29,17 +32,18 @@ class BatteryWidget(BaseWidget):
         self._blink = False
         self._show_alt = False
         self._last_threshold = None
-
+        self._animation = animation
         self._icon_charging_format = charging_options['icon_format']
         self._icon_charging_blink = charging_options['blink_charging_icon']
-
+        self._padding = container_padding
+        
         self._show_alt_label = False
         self._label_content = label
         self._label_alt_content = label_alt
         # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(0, 0, 0, 0)
+        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
@@ -60,6 +64,8 @@ class BatteryWidget(BaseWidget):
         self.start_timer()
 
     def _toggle_label(self):
+        if self._animation['enabled']:
+            AnimationManager.animate(self, self._animation['type'], self._animation['duration'])
         self._show_alt_label = not self._show_alt_label
         for widget in self._widgets:
             widget.setVisible(not self._show_alt_label)
@@ -173,14 +179,12 @@ class BatteryWidget(BaseWidget):
                     .replace("{is_charging}", is_charging_str) \
                     .replace("{icon}", charging_icon)
                 if '<span' in battery_status and '</span>' in battery_status:
-                    # Ensure the icon is correctly set
-                    icon = re.sub(r'<span.*?>|</span>', '', battery_status).strip()
-                    active_widgets[widget_index].setText(icon)
                     icon = re.sub(r'<span.*?>|</span>', '', battery_status).strip()
                     active_widgets[widget_index].setText(icon)
                     existing_classes = active_widgets[widget_index].property("class")
                     new_classes = re.sub(r'status-\w+', '', existing_classes).strip()
                     active_widgets[widget_index].setProperty("class", f"{new_classes} status-{threshold}")
+                    active_widgets[widget_index].setStyleSheet('')
                 else:
                     alt_class = "alt" if self._show_alt_label else ""
                     formatted_text = battery_status.format(battery_status) 

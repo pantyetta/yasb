@@ -1,4 +1,6 @@
 import logging
+import os
+import re
 import shutil
 import settings
 from os import path, makedirs
@@ -7,7 +9,6 @@ from pathlib import Path
 from typing import Union
 from core.validation.config import CONFIG_SCHEMA
 from core.utils.alert_dialog import raise_info_alert
-from cssutils import CSSParser
 from cerberus import Validator, schema
 from yaml.parser import ParserError
 from yaml import safe_load, dump
@@ -76,6 +77,23 @@ def get_stylesheet_path() -> str:
         return DEFAULT_STYLES_PATH
 
 
+def parse_env(obj):
+    """
+    Recursively expand $env:VARIABLE_NAME patterns in strings,
+    dicts, and lists.
+    """
+    if isinstance(obj, dict):
+        return {k: parse_env(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [parse_env(item) for item in obj]
+    elif isinstance(obj, str):
+        pattern = r'\$env:([\w_]+)'
+        for var in re.findall(pattern, obj):
+            val = os.environ.get(var, '')
+            obj = obj.replace(f'$env:{var}', val)
+    return obj
+
+
 def get_config(show_error_dialog=False) -> Union[dict, None]:
     config_path = get_config_path()
 
@@ -84,7 +102,7 @@ def get_config(show_error_dialog=False) -> Union[dict, None]:
             config = safe_load(yaml_stream)
 
         if yaml_validator.validate(config, CONFIG_SCHEMA):
-            return yaml_validator.normalized(config)
+            return parse_env(yaml_validator.normalized(config))
         else:
             pretty_errors = dump(yaml_validator.errors)
             logging.error(f"The config file '{config_path}' contains validation errors. Please fix:\n{pretty_errors}")
@@ -108,9 +126,7 @@ def get_stylesheet(show_error_dialog=False) -> Union[str, None]:
     try:
         css_processor = CSSProcessor(styles_path)
         css_content = css_processor.process()
-        parser = CSSParser(raiseExceptions=True, parseComments=False)
-        css_final = parser.parseString(css_content).cssText.decode('utf-8')
-        return css_final
+        return css_content
 
     except SyntaxErr as e:
         logging.error(f"The file '{styles_path}' contains Syntax Error(s). Please fix:\n{str(e)}")
@@ -127,6 +143,15 @@ def get_stylesheet(show_error_dialog=False) -> Union[str, None]:
         logging.error(f"The file '{styles_path}' could not be read. Do you have read/write permissions?")
     return None
 
+def get_resolved_env_file_path(env_file: str) -> str:
+    if path.isabs(env_file):
+        return env_file
+
+    config_path = get_config_path()
+    config_dir = path.dirname(config_path)
+    env_file_path = path.join(config_dir, env_file)
+    
+    return env_file_path
 
 def get_config_and_stylesheet() -> tuple[dict, str]:
     config = get_config()

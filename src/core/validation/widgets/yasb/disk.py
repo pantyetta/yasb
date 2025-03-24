@@ -4,6 +4,25 @@ DEFAULTS = {
     'volume_label': "C",
     'update_interval': 60,
     'decimal_display': 1,
+    'group_label': {
+        'volume_labels': ['C'],
+        'show_label_name': True,
+        'blur': True,
+        'round_corners': True,
+        'round_corners_type': 'normal',
+        'border_color': 'System',
+        'alignment': 'right',
+        'direction': 'down',
+        'distance': 6, # deprecated
+        'offset_top': 6,
+        'offset_left': 0,
+    },
+    'animation': {
+        'enabled': True,
+        'type': 'fadeInOut',
+        'duration': 200
+    },
+    'container_padding': {'top': 0, 'left': 0, 'bottom': 0, 'right': 0},
     'callbacks': {
         'on_left': 'toggle_label',
         'on_middle': 'do_nothing',
@@ -36,6 +55,85 @@ VALIDATION_SCHEMA = {
         'default': DEFAULTS['decimal_display'],
         'min': 0,
         'max': 3
+    },
+    'group_label': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'volume_labels': {
+                'type': 'list',
+                'schema': {
+                    'type': 'string'
+                },
+                'default': DEFAULTS['group_label']['volume_labels']
+            },
+            'show_label_name': {
+                'type': 'boolean',
+                'default': DEFAULTS['group_label']['show_label_name']
+            },
+            'blur': {
+                'type': 'boolean',
+                'default': DEFAULTS['group_label']['blur']
+            },
+            'round_corners': {
+                'type': 'boolean',
+                'default': DEFAULTS['group_label']['round_corners']
+            },
+            'round_corners_type': {
+                'type': 'string',
+                'default': DEFAULTS['group_label']['round_corners_type'],
+                'allowed': ['normal', 'small']
+            },
+            'border_color': {
+                'type': 'string',
+                'default': DEFAULTS['group_label']['border_color']
+            },
+            'alignment': {
+                'type': 'string',
+                'default': DEFAULTS['group_label']['alignment']
+            },
+            'direction': {
+                'type': 'string',
+                'default': DEFAULTS['group_label']['direction']
+            },
+            'distance': {
+                'type': 'integer',
+                'default': DEFAULTS['group_label']['distance']
+            },
+            'offset_top': {
+                'type': 'integer',
+                'default': DEFAULTS['group_label']['offset_top']
+            },
+            'offset_left': {
+                'type': 'integer',
+                'default': DEFAULTS['group_label']['offset_left']
+            }
+        },
+        'default': DEFAULTS['group_label']
+    },
+    'animation': {
+        'type': 'dict',
+        'required': False,
+        'schema': {
+            'enabled': {
+                'type': 'boolean',
+                'default': DEFAULTS['animation']['enabled']
+            },
+            'type': {
+                'type': 'string',
+                'default': DEFAULTS['animation']['type']
+            },
+            'duration': {
+                'type': 'integer',
+                'default': DEFAULTS['animation']['duration']
+            }
+        },
+        'default': DEFAULTS['animation']
+    },
+    'container_padding': {
+        'type': 'dict',
+        'default': DEFAULTS['container_padding'],
+        'required': False
     },
     'callbacks': {
         'type': 'dict',
