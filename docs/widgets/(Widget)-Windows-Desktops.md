@@ -6,6 +6,8 @@
 | `switch_workspace_animation` | string | `'true'`                 | The OS animation to use when switching workspaces.                             |
 | `animation`                | bool   | `false`                   | Buttons animation.   |
 | `container_padding`  | dict | `{'top': 0, 'left': 0, 'bottom': 0, 'right': 0}`      | Explicitly set padding inside widget container.
+| `container_shadow`      | dict    | `None`                  | Container shadow options.                                |
+| `btn_shadow`            | dict    | `None`                  | Workspace button shadow options.                         |
 
 ## Example Configuration
 
@@ -20,6 +22,11 @@ windows_workspaces:
       left: 8
       bottom: 0
       right: 8
+    btn_shadow:
+      enabled: true
+      color: "black"
+      radius: 3
+      offset: [ 1, 1 ]
 ```
 
 ## Description of Options
@@ -28,7 +35,8 @@ windows_workspaces:
 - **switch_workspace_animation:** The OS animation to use when switching workspaces. (currently unsupported)
 - **animation:** Buttons animation.
 - **container_padding:** Explicitly set padding inside widget container.
-
+- **container_shadow:** Container shadow options.
+- **btn_shadow:** Workspace button shadow options.
 
 ## Style
 ```css
@@ -42,9 +50,9 @@ windows_workspaces:
 .windows-workspaces .ws-btn.active.button-2 {} /*Style for the active second workspace button.*/
 
 .windows-desktops .context-menu {} /*Style for context menu.*/
-.windows-desktops .context-menu:item {} /*Style for context menu items.*/
-.windows-desktops .context-menu::item:selected {} /*Style for selected context menu items.*/
-.windows-desktops .context-menu::separator {} /*Style for context menu separator.*/
+.windows-desktops .context-menu .menu-item {} /*Style for context menu items.*/
+.windows-desktops .context-menu .menu-item:hover {} /*Style for selected context menu items.*/
+.windows-desktops .context-menu .separator {} /*Style for context menu separator.*/
 
 .windows-desktops .rename-dialog {} /*Style for rename dialog.*/
 .windows-desktops .rename-dialog QPushButton{} /*Style for rename dialog buttons.*/
@@ -80,14 +88,14 @@ windows_workspaces:
     border-radius: 2px;
     padding: 8px 0;
 }
-.windows-desktops .context-menu:item {
+.windows-desktops .context-menu .menu-item {
     padding: 6px 16px;
 }
-.windows-desktops .context-menu::item:selected {
+.windows-desktops .context-menu .menu-item:hover {
     background-color: rgba(255,255,255,0.05);
     color: #ffffff;
 }
-.windows-desktops .context-menu::separator {
+.windows-desktops .context-menu .separator {
     margin: 2px 0px 2px 0px;
     height: 1px;
     background-color: rgba(255,255,255,0.1);

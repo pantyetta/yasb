@@ -10,6 +10,14 @@ DEFAULTS = {
     "show_battery": False,
     "show_volume": False,
     "show_network": False,
+    "tooltip": True,
+    "container_padding": {"left": 0, "top": 0, "right": 0, "bottom": 0},
+    "default_shadow": {
+        "enabled": False,
+        "color": "black",
+        "offset": [1, 1],
+        "radius": 3,
+    },
 }
 
 VALIDATION_SCHEMA = {
@@ -69,5 +77,72 @@ VALIDATION_SCHEMA = {
         "type": "boolean",
         "required": False,
         "default": DEFAULTS["show_network"],
+    },
+    "tooltip": {"type": "boolean", "required": False, "default": DEFAULTS["tooltip"]},
+    "container_padding": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "left": {"type": "integer", "default": 0},
+            "top": {"type": "integer", "default": 0},
+            "right": {"type": "integer", "default": 0},
+            "bottom": {"type": "integer", "default": 0},
+        },
+        "default": DEFAULTS["container_padding"],
+    },
+    "container_shadow": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "enabled": {"type": "boolean", "default": False},
+            "color": {"type": "string", "default": "black"},
+            "offset": {"type": "list", "default": [1, 1]},
+            "radius": {"type": "integer", "default": 3},
+        },
+        "default": DEFAULTS["default_shadow"],
+    },
+    "unpinned_shadow": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "enabled": {"type": "boolean", "default": False},
+            "color": {"type": "string", "default": "black"},
+            "offset": {"type": "list", "default": [1, 1]},
+            "radius": {"type": "integer", "default": 3},
+        },
+        "default": DEFAULTS["default_shadow"],
+    },
+    "pinned_shadow": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "enabled": {"type": "boolean", "default": False},
+            "color": {"type": "string", "default": "black"},
+            "offset": {"type": "list", "default": [1, 1]},
+            "radius": {"type": "integer", "default": 3},
+        },
+        "default": DEFAULTS["default_shadow"],
+    },
+    "unpinned_vis_btn_shadow": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "enabled": {"type": "boolean", "default": False},
+            "color": {"type": "string", "default": "black"},
+            "offset": {"type": "list", "default": [1, 1]},
+            "radius": {"type": "integer", "default": 3},
+        },
+        "default": DEFAULTS["default_shadow"],
+    },
+    "btn_shadow": {
+        "type": "dict",
+        "required": False,
+        "schema": {
+            "enabled": {"type": "boolean", "default": False},
+            "color": {"type": "string", "default": "black"},
+            "offset": {"type": "list", "default": [1, 1]},
+            "radius": {"type": "integer", "default": 3},
+        },
+        "default": DEFAULTS["default_shadow"],
     },
 }

@@ -1,29 +1,32 @@
 import json
 import logging
-import os
 import re
 import threading
-from pathlib import Path
 from typing import Any, override
 from uuid import UUID
 
 from PyQt6.QtCore import (
+    QPoint,
     Qt,
     QThread,
     QTimer,
     pyqtSlot,  # pyright: ignore [reportUnknownVariableType]
 )
-from PyQt6.QtGui import QShowEvent
 from PyQt6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLayout,
+    QMenu,
     QPushButton,
+    QWidget,
 )
 
-from core.utils.systray.systray_widget import DropWidget, IconState, IconWidget
-from core.utils.systray.tray_monitor import IconData, TrayMonitor
-from core.utils.systray.win_types import (
+from core.utils.utilities import add_shadow, app_data_path
+from core.utils.widgets.systray.systray_widget import DropWidget, IconState, IconWidget
+from core.utils.widgets.systray.tasks_service import TasksService
+from core.utils.widgets.systray.tray_monitor import IconData, TrayMonitor
+from core.utils.win32.bindings import IsWindow
+from core.utils.win32.constants import (
     NIF_GUID,
     NIF_ICON,
     NIF_INFO,
@@ -31,19 +34,11 @@ from core.utils.systray.win_types import (
     NIF_STATE,
     NIF_TIP,
 )
-from core.utils.systray.win_wrappers import IsWindow
+from core.utils.win32.utilities import qmenu_rounded_corners
 from core.validation.widgets.yasb.systray import VALIDATION_SCHEMA
 from core.widgets.base import BaseWidget
-from settings import DEBUG
 
 logger = logging.getLogger("systray_widget")
-
-if DEBUG:
-    logger.setLevel(logging.DEBUG)
-else:
-    logger.setLevel(logging.CRITICAL)
-
-LOCALDATA_FOLDER = Path(os.environ["LOCALAPPDATA"]) / "Yasb"
 
 BATTERY_ICON_GUID = UUID("7820ae75-23e3-4229-82c1-e41cb67d5b9c")
 VOLUME_ICON_GUID = UUID("7820ae73-23e3-4229-82c1-e41cb67d5b9c")
@@ -59,15 +54,31 @@ class TrayMonitorThread(QThread):
 
     @override
     def run(self):
-        threading.current_thread().name = "TrayMonitorThread"
-        logger.debug("TrayMonitorThread started")
+        threading.current_thread().name = "TrayMonitor"
+        logger.debug("Systray thread is starting...")
+        self.client.run()
+
+
+class TaskbarServiceThread(QThread):
+    """Thread to handle Taskbar related messages"""
+
+    def __init__(self, client: TasksService):
+        super().__init__()
+        self.client = client
+
+    @override
+    def run(self):
+        threading.current_thread().name = "TaskbarService"
+        logger.debug("TaskbarService thread is starting...")
         self.client.run()
 
 
 class SystrayWidget(BaseWidget):
-    validation_schema: dict[str, dict[str, str | bool | int]] = VALIDATION_SCHEMA
-    _instance = None
-    _thread = None
+    validation_schema: dict[str, Any] = VALIDATION_SCHEMA
+    _systray_instance = None
+    _systray_thread = None
+    _tasks_service_instance = None
+    _tasks_thread = None
 
     @classmethod
     def get_client_instance(cls):
@@ -76,11 +87,18 @@ class SystrayWidget(BaseWidget):
         as they will just bounce messages between each other and cause issues,
         we create a single instance of the TrayMonitor and use it for all widgets.
         """
-        if cls._instance is None:
-            cls._instance = TrayMonitor()
-            cls._thread = TrayMonitorThread(cls._instance)
+        if cls._systray_instance is None:
+            cls._systray_instance = TrayMonitor()
+            cls._systray_thread = TrayMonitorThread(cls._systray_instance)
+            cls._tasks_service_instance = TasksService()
+            cls._tasks_thread = TaskbarServiceThread(cls._tasks_service_instance)
 
-        return cls._instance, cls._thread
+        return (
+            cls._systray_instance,
+            cls._systray_thread,
+            cls._tasks_service_instance,
+            cls._tasks_thread,
+        )
 
     def __init__(
         self,
@@ -95,6 +113,13 @@ class SystrayWidget(BaseWidget):
         show_battery: bool,
         show_volume: bool,
         show_network: bool,
+        tooltip: bool,
+        container_padding: dict[str, int],
+        container_shadow: dict[str, Any],
+        unpinned_shadow: dict[str, Any],
+        pinned_shadow: dict[str, Any],
+        unpinned_vis_btn_shadow: dict[str, Any],
+        btn_shadow: dict[str, Any],
     ):
         super().__init__(class_name=class_name)  # type: ignore
         self.label_collapsed = label_collapsed
@@ -103,6 +128,12 @@ class SystrayWidget(BaseWidget):
         self.icon_size = icon_size
         self.show_unpinned = show_unpinned
         self.show_unpinned_button = show_unpinned_button
+        self.container_padding = container_padding
+        self.container_shadow = container_shadow
+        self.unpinned_shadow = unpinned_shadow
+        self.pinned_shadow = pinned_shadow
+        self.unpinned_vis_btn_shadow = unpinned_vis_btn_shadow
+        self.btn_shadow = btn_shadow
 
         self.filtered_guids: set[UUID] = set()
         if not show_battery:
@@ -113,6 +144,7 @@ class SystrayWidget(BaseWidget):
             self.filtered_guids.add(NETWORK_GUID)
 
         IconWidget.icon_size = icon_size
+        IconWidget.enable_tooltips = tooltip
         IconWidget.pin_modifier_key = {
             "ctrl": Qt.KeyboardModifier.ControlModifier,
             "alt": Qt.KeyboardModifier.AltModifier,
@@ -136,9 +168,24 @@ class SystrayWidget(BaseWidget):
         self.pinned_vis_check_timer.timeout.connect(self.update_pinned_widget_visibility)  # type: ignore
         self.pinned_vis_check_timer.setSingleShot(True)
 
-        self.unpinned_vis_btn = QPushButton()
+        self.widget_container_layout = QHBoxLayout()
+        self.widget_container_layout.setSpacing(0)
+        self.widget_container_layout.setContentsMargins(
+            self.container_padding["left"],
+            self.container_padding["top"],
+            self.container_padding["right"],
+            self.container_padding["bottom"],
+        )
+
+        self.widget_container = QWidget(self)
+        self.widget_container.setLayout(self.widget_container_layout)
+        self.widget_container.setProperty("class", "widget-container")
+
+        self.unpinned_vis_btn = QPushButton(self)
         self.unpinned_vis_btn.setCheckable(True)
         self.unpinned_vis_btn.clicked.connect(self.toggle_unpinned_widget_visibility)  # type: ignore
+        self.unpinned_vis_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.unpinned_vis_btn.customContextMenuRequested.connect(self.show_context_menu)  # type: ignore
 
         self.unpinned_widget = DropWidget(self)
         self.unpinned_layout = self.unpinned_widget.main_layout
@@ -157,42 +204,70 @@ class SystrayWidget(BaseWidget):
         self.pinned_widget.drag_started.connect(self.on_drag_started)  # type: ignore
         self.pinned_widget.drag_ended.connect(self.on_drag_ended)  # type: ignore
 
-        self.widget_layout.addWidget(self.unpinned_widget)
-        self.widget_layout.addWidget(self.pinned_widget)
+        add_shadow(self.widget_container, self.container_shadow)
+        add_shadow(self.unpinned_widget, self.unpinned_shadow)
+        add_shadow(self.pinned_widget, self.pinned_shadow)
+        add_shadow(self.unpinned_vis_btn, self.unpinned_vis_btn_shadow)
+
+        self.widget_container_layout.addWidget(self.unpinned_widget)
+        self.widget_container_layout.addWidget(self.pinned_widget)
 
         if self.label_position == "left":
-            self.widget_layout.insertWidget(0, self.unpinned_vis_btn)
+            self.widget_container_layout.insertWidget(0, self.unpinned_vis_btn)
         else:
-            self.widget_layout.insertWidget(-1, self.unpinned_vis_btn)
+            self.widget_container_layout.insertWidget(-1, self.unpinned_vis_btn)
+
+        self.widget_layout.addWidget(self.widget_container)
 
         self.unpinned_vis_btn.setVisible(self.show_unpinned_button)
 
         QTimer.singleShot(0, self.setup_client)  # pyright: ignore [reportUnknownMemberType]
+        QTimer.singleShot(0, self.set_containers_visibility)  # pyright: ignore [reportUnknownMemberType]
+
+    def show_context_menu(self, pos: QPoint):
+        """Show the context menu for the unpinned visibility button"""
+        menu = QMenu(self)
+        menu.setProperty("class", "context-menu")
+        qmenu_rounded_corners(menu)
+        menu.setContentsMargins(0, 0, 0, 0)
+        menu.setLayoutDirection(Qt.LayoutDirection.LeftToRight)
+        refresh_action = menu.addAction("Refresh Systray")  # pyright: ignore [reportUnknownMemberType]
+        if not refresh_action:
+            return
+        refresh_action.triggered.connect(self.refresh_systray)  # pyright: ignore [reportUnknownMemberType]
+        menu.exec(self.unpinned_vis_btn.mapToGlobal(pos))
+
+    def refresh_systray(self):
+        """Refresh the icons by sending a message to the tray monitor"""
+        TrayMonitor.send_taskbar_created()
+        logger.debug("Systray icons refreshed")
 
     def setup_client(self):
         """Setup the tray monitor client and connect signals"""
         self.load_state()
-        client, thread = SystrayWidget.get_client_instance()
-        client.icon_modified.connect(self.on_icon_modified)  # type: ignore
-        client.icon_deleted.connect(self.on_icon_deleted)  # type: ignore
+        systray_client, systray_thread, tasks_service, tasks_thread = SystrayWidget.get_client_instance()
+        systray_client.icon_modified.connect(self.on_icon_modified)  # type: ignore
+        systray_client.icon_deleted.connect(self.on_icon_deleted)  # type: ignore
 
         app_inst = QApplication.instance()
         if app_inst is not None:
             app_inst.aboutToQuit.connect(self.save_state)  # type: ignore
 
-        if thread is not None and not thread.isRunning():
-            thread.start()
+        if systray_thread is not None and not systray_thread.isRunning():
+            systray_thread.start()
+            systray_thread.started.connect(self.on_thread_started)  # type: ignore
+            if tasks_service is not None and tasks_thread is not None:
+                tasks_thread.start()
 
-        # We need to send this message for each instance of the taskbar widget on init
-        QTimer.singleShot(200, client.send_taskbar_created)  # pyright: ignore [reportUnknownMemberType]
-
-    @override
-    def showEvent(self, a0: QShowEvent | None) -> None:
-        """Called when the widget is shown on the screen"""
-        super().showEvent(a0)
+    def set_containers_visibility(self):
+        """Update the containers visibility based on the show_unpinned_button setting"""
         self.unpinned_vis_btn.setChecked(self.show_unpinned)
         self.unpinned_vis_btn.setText(self.label_expanded if self.show_unpinned else self.label_collapsed)
         self.unpinned_widget.setVisible(self.show_unpinned or not self.show_unpinned_button)
+
+    def on_thread_started(self):
+        logger.debug("Systray thread started")
+        QTimer.singleShot(200, TrayMonitor.send_taskbar_created)  # pyright: ignore [reportUnknownMemberType]
 
     @pyqtSlot()
     def on_drag_started(self):
@@ -228,6 +303,7 @@ class SystrayWidget(BaseWidget):
                     IconState(index=-1, is_pinned=False),
                 ),
             )
+            add_shadow(icon, self.btn_shadow)
 
             # Place the new icon in the correct layout and index
             icon.is_pinned = saved_data.is_pinned
@@ -419,11 +495,9 @@ class SystrayWidget(BaseWidget):
         """Save the current icon position and pinned state to disk."""
         self.update_current_state()
         logger.debug("Saving state to disk")
-        if not LOCALDATA_FOLDER.exists():
-            LOCALDATA_FOLDER.mkdir(parents=True, exist_ok=True)
 
         self.get_screen_id()
-        file_path = LOCALDATA_FOLDER / Path(f"systray_state_{self.screen_id}.json")
+        file_path = app_data_path(f"systray_state_{self.screen_id}.json")
         logger.debug(f"Saving state to {file_path}")
         saved_state: dict[str, Any] = {}
         try:
@@ -441,7 +515,7 @@ class SystrayWidget(BaseWidget):
     def load_state(self):
         """Load the saved icon position and pinned state from disk."""
         self.get_screen_id()
-        file_path = LOCALDATA_FOLDER / Path(f"systray_state_{self.screen_id}.json")
+        file_path = app_data_path(f"systray_state_{self.screen_id}.json")
         logger.debug(f"Loading state from {file_path}")
         self.current_state = {}
         try:

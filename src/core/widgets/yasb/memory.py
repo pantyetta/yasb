@@ -1,147 +1,167 @@
 import logging
 import re
+
 import psutil
 from humanize import naturalsize
-from core.widgets.base import BaseWidget
-from core.validation.widgets.yasb.memory import VALIDATION_SCHEMA
-from PyQt6.QtWidgets import QLabel,QHBoxLayout,QWidget
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QHBoxLayout, QLabel, QWidget
+
+from core.utils.utilities import add_shadow, build_progress_widget, build_widget_label
 from core.utils.widgets.animation_manager import AnimationManager
+from core.validation.widgets.yasb.memory import VALIDATION_SCHEMA
+from core.widgets.base import BaseWidget
+
 
 class MemoryWidget(BaseWidget):
     validation_schema = VALIDATION_SCHEMA
+
+    _instances: list["MemoryWidget"] = []
+    _shared_timer: QTimer | None = None
+
     def __init__(
-            self,
-            label: str,
-            label_alt: str,
-            update_interval: int,
-            animation: dict[str, str],
-            callbacks: dict[str, str],
-            memory_thresholds: dict[str, int],
-            container_padding: dict[str, int]
+        self,
+        label: str,
+        label_alt: str,
+        update_interval: int,
+        animation: dict[str, str],
+        callbacks: dict[str, str],
+        memory_thresholds: dict[str, int],
+        container_padding: dict[str, int],
+        label_shadow: dict = None,
+        container_shadow: dict = None,
+        progress_bar: dict = None,
     ):
-        super().__init__(update_interval, class_name="memory-widget")
+        super().__init__(class_name="memory-widget")
         self._memory_thresholds = memory_thresholds
         self._show_alt_label = False
         self._label_content = label
         self._label_alt_content = label_alt
         self._animation = animation
         self._padding = container_padding
-        
+        self._label_shadow = label_shadow
+        self._container_shadow = container_shadow
+        self._progress_bar = progress_bar
+
+        self.progress_widget = None
+        self.progress_widget = build_progress_widget(self, self._progress_bar)
         # Construct container
         self._widget_container_layout: QHBoxLayout = QHBoxLayout()
         self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(self._padding['left'],self._padding['top'],self._padding['right'],self._padding['bottom'])
+        self._widget_container_layout.setContentsMargins(
+            self._padding["left"], self._padding["top"], self._padding["right"], self._padding["bottom"]
+        )
         # Initialize container
         self._widget_container: QWidget = QWidget()
         self._widget_container.setLayout(self._widget_container_layout)
         self._widget_container.setProperty("class", "widget-container")
+        add_shadow(self._widget_container, self._container_shadow)
         # Add the container to the main widget layout
         self.widget_layout.addWidget(self._widget_container)
-       
-        self._create_dynamically_label(self._label_content,self._label_alt_content)
-        
+
+        build_widget_label(self, self._label_content, self._label_alt_content, self._label_shadow)
+
         self.register_callback("toggle_label", self._toggle_label)
-        self.register_callback("update_label", self._update_label)
 
-        self.callback_left = callbacks['on_left']
-        self.callback_right = callbacks['on_right']
-        self.callback_middle = callbacks['on_middle']
-        self.callback_timer = "update_label"
+        self.callback_left = callbacks["on_left"]
+        self.callback_right = callbacks["on_right"]
+        self.callback_middle = callbacks["on_middle"]
 
-        self.start_timer()
-        
+        # Add this instance to the shared instances list
+        if self not in MemoryWidget._instances:
+            MemoryWidget._instances.append(self)
+
+        if update_interval > 0 and MemoryWidget._shared_timer is None:
+            MemoryWidget._shared_timer = QTimer(self)
+            MemoryWidget._shared_timer.setInterval(update_interval)
+            MemoryWidget._shared_timer.timeout.connect(MemoryWidget._notify_instances)
+            MemoryWidget._shared_timer.start()
+
+        MemoryWidget._notify_instances()
+
+    @classmethod
+    def _notify_instances(cls):
+        """Fetch memory data and update all instances."""
+        if not cls._instances:
+            return
+
+        try:
+            virtual_mem = psutil.virtual_memory()
+            swap_mem = psutil.swap_memory()
+
+            # Update each instance using the shared data
+            for inst in cls._instances[:]:
+                try:
+                    inst._update_label(virtual_mem, swap_mem)
+                except RuntimeError:
+                    cls._instances.remove(inst)
+
+        except Exception as e:
+            logging.error(f"Error updating shared memory data: {e}")
+
+    def _update_label(self, virtual_mem, swap_mem):
+        """Update label using shared memory data."""
+
+        active_widgets = self._widgets_alt if self._show_alt_label else self._widgets
+        active_label_content = self._label_alt_content if self._show_alt_label else self._label_content
+        label_parts = re.split("(<span.*?>.*?</span>)", active_label_content)
+        label_parts = [part for part in label_parts if part]
+        widget_index = 0
+
+        label_options = {
+            "{virtual_mem_free}": naturalsize(virtual_mem.free, True, True),
+            "{virtual_mem_percent}": virtual_mem.percent,
+            "{virtual_mem_total}": naturalsize(virtual_mem.total, True, True),
+            "{virtual_mem_avail}": naturalsize(virtual_mem.available, True, True),
+            "{virtual_mem_used}": naturalsize(virtual_mem.used, True, True),
+            "{virtual_mem_outof}": f"{naturalsize(virtual_mem.used, True, True)} / {naturalsize(virtual_mem.total, True, True)}",
+            "{swap_mem_free}": naturalsize(swap_mem.free, True, True),
+            "{swap_mem_percent}": swap_mem.percent,
+            "{swap_mem_total}": naturalsize(swap_mem.total, True, True),
+        }
+
+        if self._progress_bar["enabled"] and self.progress_widget:
+            if self._widget_container_layout.indexOf(self.progress_widget) == -1:
+                self._widget_container_layout.insertWidget(
+                    0 if self._progress_bar["position"] == "left" else self._widget_container_layout.count(),
+                    self.progress_widget,
+                )
+            self.progress_widget.set_value(virtual_mem.percent)
+
+        for part in label_parts:
+            part = part.strip()
+            for fmt_str, value in label_options.items():
+                part = part.replace(fmt_str, str(value))
+
+            if part and widget_index < len(active_widgets) and isinstance(active_widgets[widget_index], QLabel):
+                if "<span" in part and "</span>" in part:
+                    icon = re.sub(r"<span.*?>|</span>", "", part).strip()
+                    active_widgets[widget_index].setText(icon)
+                else:
+                    active_widgets[widget_index].setText(part)
+                    # Set memory threshold as property
+                    label_class = "label alt" if self._show_alt_label else "label"
+                    active_widgets[widget_index].setProperty(
+                        "class", f"{label_class} status-{self._get_virtual_memory_threshold(virtual_mem.percent)}"
+                    )
+                    active_widgets[widget_index].setStyleSheet("")
+                widget_index += 1
+
     def _toggle_label(self):
-        if self._animation['enabled']:
-            AnimationManager.animate(self, self._animation['type'], self._animation['duration'])
+        if self._animation["enabled"]:
+            AnimationManager.animate(self, self._animation["type"], self._animation["duration"])
         self._show_alt_label = not self._show_alt_label
         for widget in self._widgets:
             widget.setVisible(not self._show_alt_label)
         for widget in self._widgets_alt:
             widget.setVisible(self._show_alt_label)
-        self._update_label()
-
-    def _create_dynamically_label(self, content: str, content_alt: str):
-        def process_content(content, is_alt=False):
-            label_parts = re.split('(<span.*?>.*?</span>)', content)
-            label_parts = [part for part in label_parts if part]
-            widgets = []
-            for part in label_parts:
-                part = part.strip()  # Remove any leading/trailing whitespace
-                if not part:
-                    continue
-                if '<span' in part and '</span>' in part:
-                    class_name = re.search(r'class=(["\'])([^"\']+?)\1', part)
-                    class_result = class_name.group(2) if class_name else 'icon'
-                    icon = re.sub(r'<span.*?>|</span>', '', part).strip()
-                    label = QLabel(icon)
-                    label.setProperty("class", class_result)
-                else:
-                    label = QLabel(part)
-                    label.setProperty("class", "label")
-                label.setAlignment(Qt.AlignmentFlag.AlignCenter)    
-                self._widget_container_layout.addWidget(label)
-                widgets.append(label)
-                if is_alt:
-                    label.hide()
-                else:
-                    label.show()
-            return widgets
-        self._widgets = process_content(content)
-        self._widgets_alt = process_content(content_alt, is_alt=True)
-            
-            
-    def _update_label(self):
-        active_widgets = self._widgets_alt if self._show_alt_label else self._widgets
-        active_label_content = self._label_alt_content if self._show_alt_label else self._label_content
-        label_parts = re.split('(<span.*?>.*?</span>)', active_label_content)
-        label_parts = [part for part in label_parts if part]
-        widget_index = 0
-
-        try:
-            virtual_mem = psutil.virtual_memory()
-            swap_mem = psutil.swap_memory()
-            label_options = {
-                "{virtual_mem_free}": naturalsize(virtual_mem.free, True, True),
-                "{virtual_mem_percent}": virtual_mem.percent,
-                "{virtual_mem_total}": naturalsize(virtual_mem.total, True, True),
-                "{virtual_mem_avail}": naturalsize(virtual_mem.available, True, True),
-                "{virtual_mem_used}": naturalsize(virtual_mem.used, True, True),
-                "{virtual_mem_outof}": f"{naturalsize(virtual_mem.used, True, True)} / {naturalsize(virtual_mem.total, True, True)}",
-                "{swap_mem_free}": naturalsize(swap_mem.free, True, True),
-                "{swap_mem_percent}": swap_mem.percent,
-                "{swap_mem_total}": naturalsize(swap_mem.total, True, True),
-            }
-            for part in label_parts:
-                part = part.strip()
-                for fmt_str, value in label_options.items():
-                    part = part.replace(fmt_str, str(value))
-
-                if part and widget_index < len(active_widgets) and isinstance(active_widgets[widget_index], QLabel):
-                    if '<span' in part and '</span>' in part:
-                        icon = re.sub(r'<span.*?>|</span>', '', part).strip()
-                        active_widgets[widget_index].setText(icon)
-                    else:
-                        active_widgets[widget_index].setText(part)
-                        # Set memory threshold as property
-                        active_widgets[widget_index].setProperty("class", f"label status-{self._get_virtual_memory_threshold(virtual_mem.percent)}")
-                        active_widgets[widget_index].setStyleSheet('')
-                    widget_index += 1
-
-
-
-        except Exception:
-            logging.exception("Failed to retrieve updated memory info")
-            if widget_index < len(active_widgets) and isinstance(active_widgets[widget_index], QLabel):
-                active_widgets[widget_index].setText(active_label_content)
-                widget_index += 1
+        MemoryWidget._notify_instances()
 
     def _get_virtual_memory_threshold(self, virtual_memory_percent) -> str:
-        if virtual_memory_percent <= self._memory_thresholds['low']:
+        if virtual_memory_percent <= self._memory_thresholds["low"]:
             return "low"
-        elif self._memory_thresholds['low'] < virtual_memory_percent <= self._memory_thresholds['medium']:
+        elif self._memory_thresholds["low"] < virtual_memory_percent <= self._memory_thresholds["medium"]:
             return "medium"
-        elif self._memory_thresholds['medium'] < virtual_memory_percent <= self._memory_thresholds['high']:
+        elif self._memory_thresholds["medium"] < virtual_memory_percent <= self._memory_thresholds["high"]:
             return "high"
-        elif self._memory_thresholds['high'] < virtual_memory_percent:
+        elif self._memory_thresholds["high"] < virtual_memory_percent:
             return "critical"
