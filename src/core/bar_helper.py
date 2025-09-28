@@ -3,14 +3,24 @@ import logging
 import os
 import subprocess
 import winreg
-from ctypes import wintypes
 from datetime import datetime
 from functools import partial
 
 import win32gui
-from PyQt6.QtCore import QEvent, QObject, QPropertyAnimation, Qt, QTimer
+import win32process
+from PyQt6.QtCore import (
+    QAbstractNativeEventFilter,
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPropertyAnimation,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+)
 from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QGraphicsOpacityEffect,
@@ -20,12 +30,204 @@ from PyQt6.QtWidgets import (
     QWidget,
     QWidgetAction,
 )
+from win32con import HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE
 
 from core.utils.controller import exit_application, reload_application
-from core.utils.win32.utilities import dwmapi, get_monitor_hwnd, get_window_rect, qmenu_rounded_corners
+from core.utils.utilities import refresh_widget_style
+from core.utils.win32.app_bar import APPBAR_CALLBACK_MESSAGE, AppBarNotify
+from core.utils.win32.bindings import SetWindowPos
+from core.utils.win32.bindings.user32 import KillTimer, RegisterWindowMessage, SetTimer, user32
+from core.utils.win32.structs import MSG
+from core.utils.win32.utils import apply_qmenu_style
 
-DWMWA_CLOAKED = 14
-S_OK = 0
+# Register TaskbarCreated message to detect Explorer restarts
+WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated")
+
+
+class ThemeState:
+    """Centralized dark/light theme state and stylesheet cache for detached widgets."""
+
+    _is_dark = False
+    _stylesheet = None
+
+    @classmethod
+    def is_dark(cls) -> bool:
+        return cls._is_dark
+
+    @classmethod
+    def set_dark(cls, value: bool):
+        cls._is_dark = value
+
+    @classmethod
+    def stylesheet(cls) -> str:
+        return cls._stylesheet or ""
+
+    @classmethod
+    def set_stylesheet(cls, value: str):
+        cls._stylesheet = value
+
+
+class BarAnimationManager(QObject):
+    """Handles bar show/hide animations."""
+
+    def __init__(self, bar_widget: QWidget, parent=None):
+        super().__init__(parent)
+        self.bar_widget = bar_widget
+        self._animation = None
+        self._target_geo = None
+        self._full_height = None
+        self._pending_action = None
+
+    def show_bar(self):
+        if not self.bar_widget._animation.get("enabled"):
+            self.bar_widget.show()
+            return
+        if self._animation and self._animation.state() == QVariantAnimation.State.Running:
+            self._pending_action = "show"
+            return
+        self._pending_action = None
+        if self.bar_widget._animation.get("type") == "fade":
+            self._start_fade(True)
+        else:
+            self._start_slide(True)
+
+    def hide_bar(self):
+        if not self.bar_widget._animation.get("enabled"):
+            self.bar_widget._skip_animation = True
+            self.bar_widget.hide()
+            self.bar_widget._skip_animation = False
+            return
+        if self._animation and self._animation.state() == QVariantAnimation.State.Running:
+            self._pending_action = "hide"
+            return
+        self._pending_action = None
+        if self.bar_widget._animation.get("type") == "fade":
+            self._start_fade(False)
+        else:
+            self._start_slide(False)
+
+    def _stop_animation(self):
+        if self._animation and self._animation.state() == QVariantAnimation.State.Running:
+            self._animation.stop()
+        self._animation = None
+
+    def _start_fade(self, show: bool):
+        self._stop_animation()
+        duration = self.bar_widget._animation.get("duration", 300)
+        self._animation = QPropertyAnimation(self.bar_widget, b"windowOpacity")
+        self._animation.setDuration(duration)
+        self._animation.setStartValue(0.0 if show else 1.0)
+        self._animation.setEndValue(1.0 if show else 0.0)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutQuad if show else QEasingCurve.Type.InQuad)
+        self._animation.finished.connect(self._on_show_finished if show else self._on_hide_finished)
+        if show:
+            self.bar_widget.setWindowOpacity(0.0)
+            self.bar_widget.show()
+        self._animation.start()
+
+    def _start_slide(self, show: bool):
+        self._stop_animation()
+        bar = self.bar_widget
+
+        bar.position_bar()
+        geo = bar.geometry()
+        self._target_geo = (geo.x(), geo.y(), geo.width(), geo.height())
+        self._full_height = geo.height()
+
+        screen_geo = bar.screen().geometry()
+        is_top = bar._alignment["position"] == "top"
+        if is_top:
+            self._edge_y = screen_geo.y()
+            padding = geo.y() - self._edge_y
+        else:
+            self._edge_y = screen_geo.y() + screen_geo.height()
+            padding = self._edge_y - geo.y() - self._full_height
+
+        total_slide = self._full_height + padding
+        self._phase_point = self._full_height / total_slide if total_slide > 0 else 1.0
+        self._padding = padding
+
+        if show:
+            bar._bar_frame.resize(geo.width(), geo.height())
+            self._update_slide(0.0)
+
+        self._animation = QVariantAnimation(bar)
+        self._animation.setDuration(bar._animation.get("duration", 300))
+        self._animation.setStartValue(0.0 if show else 1.0)
+        self._animation.setEndValue(1.0 if show else 0.0)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutQuad if show else QEasingCurve.Type.InQuad)
+        self._animation.valueChanged.connect(self._update_slide)
+        self._animation.finished.connect(self._on_show_finished if show else self._on_hide_finished)
+        self._animation.start()
+
+        if show and not bar.isVisible():
+            bar.show()
+
+    def _update_slide(self, value: float):
+        x, y, w, full_h = self._target_geo
+        pp = self._phase_point
+        is_top = self.bar_widget._alignment["position"] == "top"
+
+        if value <= pp and pp > 0:
+            t = value / pp
+            h = max(1, round(full_h * t))
+            if is_top:
+                self.bar_widget.setGeometry(x, self._edge_y, w, h)
+                self.bar_widget._bar_frame.move(0, h - full_h)
+            else:
+                self.bar_widget.setGeometry(x, self._edge_y - h, w, h)
+                self.bar_widget._bar_frame.move(0, 0)
+        else:
+            t = (value - pp) / (1.0 - pp) if pp < 1.0 else 1.0
+            if is_top:
+                self.bar_widget.setGeometry(x, round(self._edge_y + self._padding * t), w, full_h)
+            else:
+                self.bar_widget.setGeometry(x, round(self._edge_y - full_h - self._padding * t), w, full_h)
+            self.bar_widget._bar_frame.move(0, 0)
+
+    def _on_show_finished(self):
+        if self._target_geo:
+            self.bar_widget.setGeometry(*self._target_geo)
+        self.bar_widget._bar_frame.move(0, 0)
+        self._animation = None
+        self._process_pending()
+
+        # Check if mouse left during the animation
+        if (
+            hasattr(self.bar_widget, "_autohide_manager")
+            and self.bar_widget._autohide_manager is not None
+            and self.bar_widget._autohide_manager._is_enabled
+        ):
+            cursor_pos = QCursor.pos()
+            bar_geometry = self.bar_widget.geometry()
+            autohide_mgr = self.bar_widget._autohide_manager
+
+            # If not in the bar, and not in the safe zone (padding gap), start the timer
+            if not bar_geometry.contains(cursor_pos) and not autohide_mgr._is_mouse_in_safe_zone(
+                cursor_pos, bar_geometry
+            ):
+                if autohide_mgr._hide_timer:
+                    autohide_mgr._hide_timer.start(autohide_mgr._autohide_delay)
+
+    def _on_hide_finished(self):
+        self.bar_widget._skip_animation = True
+        self.bar_widget.hide()
+        self.bar_widget._skip_animation = False
+        self.bar_widget.setWindowOpacity(1.0)
+        self._animation = None
+        self._process_pending()
+
+    def _process_pending(self):
+        action = self._pending_action
+        self._pending_action = None
+        if action == "show" and not self.bar_widget.isVisible():
+            self.show_bar()
+        elif action == "hide" and self.bar_widget.isVisible():
+            self.hide_bar()
+
+    def cleanup(self):
+        self._pending_action = None
+        self._stop_animation()
 
 
 class AutoHideZone(QFrame):
@@ -53,7 +255,7 @@ class AutoHideManager(QObject):
     def __init__(self, bar_widget, parent=None):
         super().__init__(parent)
         self.bar_widget = bar_widget
-        self._autohide_delay = 400
+        self._autohide_delay = 600
         self._detection_zone_height = None
         self._detection_zone = None
         self._hide_timer = None
@@ -76,8 +278,17 @@ class AutoHideManager(QObject):
         # Install event filter on the bar
         self.bar_widget.installEventFilter(self)
 
+        # Remove reserved screen space when autohide is enabled
+        if hasattr(self.bar_widget, "app_bar_manager") and self.bar_widget.app_bar_manager:
+            try:
+                SystrayAppBarHelper.execute_without_systray_interference(
+                    lambda: self.bar_widget.app_bar_manager.remove_appbar()
+                )
+            except Exception as e:
+                logging.error("Failed to remove AppBar reservation: %s", e)
+
         # Set up detection zone after a short delay
-        QTimer.singleShot(1000, self.setup_detection_zone)
+        QTimer.singleShot(self._autohide_delay, self.setup_detection_zone)
 
     def setup_detection_zone(self):
         """Position and configure the autohide detection zone"""
@@ -106,17 +317,51 @@ class AutoHideManager(QObject):
         if not self.bar_widget.isVisible() and self._is_enabled:
             self.bar_widget.show()
 
+    def _is_child_of_bar(self, widget):
+        """Walk parent chain to check if widget belongs to this bar."""
+        p = widget.parent() if widget else None
+        while p:
+            if p is self.bar_widget:
+                return True
+            p = p.parent()
+        return False
+
+    def _should_stay_visible(self):
+        """Check if bar should stay visible because a child popup/menu is open."""
+        # Qt::Popup windows (QMenu, PopupWidget)
+        if QApplication.activePopupWidget():
+            return True
+        # Qt::Tool windows that called activateWindow() (SystrayPopup)
+        active = QApplication.activeWindow()
+        if active and active is not self.bar_widget and self._is_child_of_bar(active):
+            return True
+        # Check all visible top-level widgets
+        cursor_pos = QCursor.pos()
+        for w in QApplication.topLevelWidgets():
+            if w is self.bar_widget or w is self._detection_zone or not w.isVisible():
+                continue
+            # Child of bar (parent chain intact) — e.g. SystrayPopup after losing focus
+            if self._is_child_of_bar(w):
+                return True
+            # Cursor is over it (parent chain severed) — e.g. ThumbnailHost
+            if w.geometry().contains(cursor_pos):
+                return True
+        return False
+
     def hide_bar(self):
         """Hide the bar and show detection zone"""
         if self._is_enabled and self.bar_widget.isVisible():
+            if self._should_stay_visible():
+                self._hide_timer.start(self._autohide_delay)
+                return
             self.bar_widget.hide()
             if self._detection_zone:
                 self._detection_zone.show()
                 self._detection_zone.raise_()
 
     def eventFilter(self, watched, event):
-        """Filter events to detect mouse movement"""
-        if watched == self.bar_widget and self._is_enabled:
+        """Filter bar Enter/Leave events for hide timer"""
+        if watched is self.bar_widget and self._is_enabled:
             if event.type() == QEvent.Type.Enter:
                 if self._hide_timer:
                     self._hide_timer.stop()
@@ -124,13 +369,10 @@ class AutoHideManager(QObject):
                 cursor_pos = QCursor.pos()
                 bar_geometry = self.bar_widget.geometry()
 
-                # Check if mouse is in the gap between bar and detection zone
                 if self._is_mouse_in_safe_zone(cursor_pos, bar_geometry):
-                    # Don't start hide timer if mouse is in the safe zone
                     return False
 
-                # Only start timer if mouse is really outside the bar and safe zone
-                if not bar_geometry.contains(cursor_pos) and self._hide_timer:
+                if self._hide_timer:
                     self._hide_timer.start(self._autohide_delay)
         return False
 
@@ -167,221 +409,339 @@ class AutoHideManager(QObject):
             self._detection_zone.deleteLater()
         self._is_enabled = False
 
+        # Restore reserved screen space when autohide is disabled and only if windows_app_bar was enabled
+        if hasattr(self.bar_widget, "update_app_bar") and self.bar_widget._window_flags["windows_app_bar"]:
+            try:
+                SystrayAppBarHelper.execute_without_systray_interference(lambda: self.bar_widget.update_app_bar())
+            except Exception as e:
+                logging.error("Failed to restore AppBar reservation: %s", e)
 
-class FullscreenManager(QObject):
-    """Manages fullscreen detection and bar visibility"""
 
-    # System window classes that should not hide the bar and should be ignored
-    # CEF-OSC-WIDGET is added to handle NVIDIA Overlay
-    WINDOW_CLASSES = frozenset(
-        [
-            "Progman",
-            "WorkerW",
-            "XamlWindow",
-            "Shell_TrayWnd",
-            "XamlExplorerHostIslandWindow",
-            "CEF-OSC-WIDGET",
-        ]
-    )
+class SystrayAppBarHelper:
+    """Helper class to manage systray window state during AppBar operations"""
 
-    def __init__(self, bar_widget: QWidget, parent=None):
-        super().__init__(parent)
-        self.bar_widget = bar_widget
-        self._prev_fullscreen_state = None
-        self._cached_screen_data = {}
-        self._timer = QTimer(self)
-        self._timer.setInterval(400)
-        self._timer.timeout.connect(self._check_fullscreen_for_window)
+    @staticmethod
+    def execute_without_systray_interference(callback):
+        """
+        Execute a callback with systray timer temporarily killed.
+        This prevents systray from continuously reasserting HWND_TOPMOST every 100ms,
+        which interferes with AppBar registration by triggering work area recalculations.
+        """
+        systray_hwnd = SystrayAppBarHelper._get_systray_hwnd()
+        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
 
         try:
-            dwmapi.DwmGetWindowAttribute
-            self._dwm_available = True
-        except (AttributeError, OSError):
-            self._dwm_available = False
+            if systray_hwnd:
+                # Kill the systray timer (ID 1) to prevent HWND_TOPMOST interference
+                KillTimer(systray_hwnd, 1)
+                # Demote systray to non-topmost
+                SetWindowPos(systray_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
 
-    def start_monitoring(self):
+            callback()
+
+        finally:
+            if systray_hwnd:
+                # Restore systray to topmost
+                SetWindowPos(systray_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
+                # Restart the timer (ID 1, 100ms interval)
+                SetTimer(systray_hwnd, 1, 100, None)
+
+    @staticmethod
+    def _get_systray_hwnd():
+        """Get the systray monitor window hwnd if active"""
         try:
-            self._timer.start()
-        except Exception as e:
-            logging.error(f"Failed to start fullscreen polling: {e}")
+            from core.widgets.yasb.systray import SystrayWidget
 
-    def stop_monitoring(self):
-        """Stop monitoring for fullscreen applications"""
-        try:
-            self._timer.stop()
-        except Exception as e:
-            logging.error(f"Failed to stop fullscreen polling: {e}")
-
-    def is_window_cloaked(self, hwnd):
-        """Check if a window is cloaked (hidden by DWM)"""
-        if not self._dwm_available:
-            return False
-
-        try:
-            is_cloaked = wintypes.DWORD(0)
-            result = dwmapi.DwmGetWindowAttribute(
-                wintypes.HWND(hwnd),
-                wintypes.DWORD(DWMWA_CLOAKED),
-                ctypes.byref(is_cloaked),
-                ctypes.sizeof(is_cloaked),
-            )
-
-            if result != S_OK:
-                return False
-
-            return is_cloaked.value != 0
-        except (OSError, AttributeError):
-            return False
-
-    def _check_fullscreen_for_window(self):
-        """Check if the focused window is fullscreen on the bar's screen"""
-        if not self.bar_widget:
-            return
-
-        # Get the currently focused window first
-        focused_hwnd = win32gui.GetForegroundWindow()
-        if not focused_hwnd:
-            # No focused window, show bar if hidden
-            self._prev_fullscreen_state = False
-            if not self.bar_widget.isVisible():
-                self.bar_widget.show()
-            return
-
-        # Early exit if focused window is invisible/minimized
-        if not win32gui.IsWindowVisible(focused_hwnd) or win32gui.IsIconic(focused_hwnd):
-            self._prev_fullscreen_state = False
-            if not self.bar_widget.isVisible():
-                self.bar_widget.show()
-            return
-
-        # Check monitor early to avoid unnecessary calculations
-        try:
-            focused_window_monitor = get_monitor_hwnd(focused_hwnd)
-            bar_monitor = get_monitor_hwnd(int(self.bar_widget.winId()))
-
-            # If focused window is on different monitor, check if there's a fullscreen window on this monitor
-            if focused_window_monitor != bar_monitor:
-                # Check if there's any fullscreen window on the bar's monitor
-                found_fullscreen = self._check_fullscreen_on_bar_monitor(bar_monitor)
-
-                # Only update visibility if state changed
-                if self._prev_fullscreen_state != found_fullscreen:
-                    self._prev_fullscreen_state = found_fullscreen
-                    if found_fullscreen and self.bar_widget.isVisible():
-                        self.bar_widget.hide()
-                    elif not found_fullscreen and not self.bar_widget.isVisible():
-                        self.bar_widget.show()
-                return
-
-            # Use monitor handle as cache key
-            cache_key = bar_monitor
+            if SystrayWidget._systray_client_instance and hasattr(SystrayWidget._systray_client_instance, "hwnd"):
+                hwnd = SystrayWidget._systray_client_instance.hwnd
+                if hwnd and hwnd != 0:
+                    return hwnd
         except Exception:
-            # If monitor check fails, use screen name as fallback cache key
-            cache_key = self.bar_widget.screen().name()
+            pass
+        return None
 
-        # Check window class early to filter out system windows
+
+class AppBarManager(QAbstractNativeEventFilter):
+    """Central handler for AppBar-related native Windows messages."""
+
+    _instance = None
+    _installed = False
+
+    # Default window classes to exclude from fullscreen detection
+    EXCLUDED_WINDOW_CLASSES = {
+        "Progman",
+        "WorkerW",
+        "XamlWindow",
+        "Shell_TrayWnd",
+        "XamlExplorerHostIslandWindow",
+        "CEF-OSC-WIDGET",
+        "CEFCLIENT",
+    }
+
+    # Suffixes for version-dependent window classes (e.g. Qt653QWindowIcon)
+    EXCLUDED_WINDOW_CLASS_SUFFIXES = ("QWindowIcon",)
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._bars = {}
+            cls._instance._bar_intended_state = {}  # Track intended visibility (True=visible, False=hidden)
+            cls._instance._swp_flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            cls._instance._ready = False  # Enabled after first bar registers
+            cls._instance._reregister_pending = False  # Coalesces multiple WM_TASKBARCREATED into one
+        return cls._instance
+
+    def __init__(self):
+        if not hasattr(self, "_initialized"):
+            super().__init__()
+            self._initialized = True
+
+    def _ensure_installed(self):
+        """Install the native event filter on first use"""
+        if not AppBarManager._installed:
+            app = QApplication.instance()
+            if app:
+                app.installNativeEventFilter(self)
+                AppBarManager._installed = True
+
+    def register_bar(self, hwnd: int, bar_widget):
+        """Register a bar to receive fullscreen notifications"""
+        self._ensure_installed()
+        self._bars[hwnd] = bar_widget
+        self._bar_intended_state[hwnd] = True  # Initially visible
+        self._ready = True
+
+    def unregister_bar(self, hwnd: int):
+        """Unregister a bar from receiving fullscreen notifications"""
+        self._bars.pop(hwnd, None)
+        self._bar_intended_state.pop(hwnd, None)
+
+    def suppress(self):
+        """Temporarily suppress WM_TASKBARCREATED handling.
+        Used when our own code broadcasts TaskbarCreated (e.g. systray init)."""
+        self._ready = False
+
+    def unsuppress(self):
+        """Re-enable WM_TASKBARCREATED handling after suppress()."""
+        self._ready = True
+
+    def nativeEventFilter(self, eventType, message):
+        """Filter native Windows messages for AppBar fullscreen notifications and Explorer restarts"""
         try:
-            class_name = win32gui.GetClassName(focused_hwnd)
-            if class_name in self.WINDOW_CLASSES:
-                self._prev_fullscreen_state = False
-                if not self.bar_widget.isVisible():
-                    self.bar_widget.show()
-                return
+            if eventType == b"windows_generic_MSG":
+                msg = ctypes.cast(int(message), ctypes.POINTER(MSG)).contents
+
+                # Handle TaskbarCreated message (Explorer restart)
+                if msg.message == WM_TASKBARCREATED:
+                    # Only handle if fully initialized and not already scheduled.
+                    # WM_TASKBARCREATED is broadcast to all top-level windows, so we
+                    # coalesce multiple messages into a single deferred re-registration.
+                    if self._ready and not self._reregister_pending and self._bars:
+                        self._reregister_pending = True
+                        QTimer.singleShot(0, self._deferred_reregister)
+                    return False, 0
+
+                if msg.message == APPBAR_CALLBACK_MESSAGE:
+                    hwnd = msg.hwnd
+                    notification_code = msg.wParam
+
+                    if hwnd in self._bars and notification_code == AppBarNotify.FullScreenApp:
+                        is_fullscreen_opening = bool(msg.lParam)
+                        self._handle_fullscreen(hwnd, is_fullscreen_opening)
         except Exception:
-            # If class name check fails, continue
             pass
 
-        # Check if window is cloaked
-        if self.is_window_cloaked(focused_hwnd):
-            self._prev_fullscreen_state = False
-            if not self.bar_widget.isVisible():
-                self.bar_widget.show()
+        return False, 0
+
+    def _deferred_reregister(self):
+        """Deferred handler that runs once per event loop iteration,
+        coalescing all WM_TASKBARCREATED messages from the same batch."""
+        self._reregister_pending = False
+        if not self._ready or not self._bars:
             return
 
-        # Get or calculate cached screen rect for this specific screen
-        screen = self.bar_widget.screen()
-        screen_geometry = screen.geometry()
-        dpi = screen.devicePixelRatio()
-        # Check if we have cached data for this screen
-        if cache_key not in self._cached_screen_data or self._cached_screen_data[cache_key]["dpi"] != dpi:
-            # Calculate and cache screen rect for this screen
-            screen_rect = (screen_geometry.x(), screen_geometry.y(), screen_geometry.width(), screen_geometry.height())
-            scaled_screen_rect = screen_rect[:2] + tuple(round(dim * dpi) for dim in screen_rect[2:])
+        # Collect bars that actually need re-registration
+        bars_to_reregister = []
+        needs_systray_workaround = False
+        for bw in self._bars.values():
+            flags = getattr(bw, "_window_flags", {})
+            app_bar = flags.get("windows_app_bar", False)
+            fullscreen = getattr(bw, "_hide_on_fullscreen", False)
+            if not app_bar and not fullscreen:
+                continue
+            if hasattr(bw, "_autohide_manager") and bw._autohide_manager and bw._autohide_manager.is_enabled():
+                continue
+            if not hasattr(bw, "update_app_bar"):
+                continue
+            bars_to_reregister.append((bw, app_bar))
+            if app_bar:
+                needs_systray_workaround = True
 
-            self._cached_screen_data[cache_key] = {"scaled_rect": scaled_screen_rect, "dpi": dpi}
+        if not bars_to_reregister:
+            return
 
-        # Use cached screen rect
-        scaled_screen_rect = self._cached_screen_data[cache_key]["scaled_rect"]
+        count = len(bars_to_reregister)
+        logging.info("AppBarManager need to re-register %d %s", count, "bar" if count == 1 else "bars")
 
-        # Get window rect and check if fullscreen
+        def reregister():
+            for bw, app_bar in bars_to_reregister:
+                try:
+                    if hasattr(bw, "app_bar_manager") and bw.app_bar_manager:
+                        bw.app_bar_manager.remove_appbar()
+                    bw.update_app_bar()
+                    reason = "space reservation + fullscreen" if app_bar else "fullscreen detection"
+                    logging.info("Re-registered AppBar for %s (%s)", getattr(bw, "bar_id", "?"), reason)
+                except Exception as e:
+                    logging.error("Failed to re-register bar: %s", e)
+
+        if needs_systray_workaround:
+            SystrayAppBarHelper.execute_without_systray_interference(reregister)
+        else:
+            reregister()
+
+    def _is_foreground_excluded(self) -> bool:
+        """Check if the foreground window should be excluded from fullscreen detection."""
         try:
-            rect = get_window_rect(focused_hwnd)
-            window_rect = (rect["x"], rect["y"], rect["width"], rect["height"])
-            found_fullscreen = window_rect == scaled_screen_rect
+            hwnd = win32gui.GetForegroundWindow()
+            if not hwnd:
+                return False
+            # Exclude our own process windows , overlays, modal dialogs and etc.
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid == os.getpid():
+                return True
+            window_class = win32gui.GetClassName(hwnd)
+            if window_class in self.EXCLUDED_WINDOW_CLASSES or window_class.endswith(
+                self.EXCLUDED_WINDOW_CLASS_SUFFIXES
+            ):
+                return True
         except Exception:
-            found_fullscreen = False
+            pass
+        return False
 
-        # Only update visibility if state changed
-        if self._prev_fullscreen_state != found_fullscreen:
-            self._prev_fullscreen_state = found_fullscreen
-            if found_fullscreen and self.bar_widget.isVisible():
-                self.bar_widget.hide()
-            elif not found_fullscreen and not self.bar_widget.isVisible():
-                self.bar_widget.show()
+    def _handle_fullscreen(self, hwnd: int, is_fullscreen_opening: bool):
+        """Handle ABN_FULLSCREENAPP notification for a bar."""
+        bar_widget = self._bars.get(hwnd)
+        if not bar_widget:
+            return
 
-    def _check_fullscreen_on_bar_monitor(self, bar_monitor):
-        """
-        Check if there's any fullscreen window on the bar's monitor (regardless of focus)
-        This is used when the focused window is on a different monitor.
-        It enumerates all windows and checks if any are fullscreen on the bar's monitor.
-        """
-        screen = self.bar_widget.screen()
-        screen_geometry = screen.geometry()
-        dpi = screen.devicePixelRatio()
+        # Check if the fullscreen app's window should be excluded
+        if is_fullscreen_opening:
+            if self._is_foreground_excluded():
+                return
 
-        # Calculate screen rect for comparison
-        screen_rect = (screen_geometry.x(), screen_geometry.y(), screen_geometry.width(), screen_geometry.height())
-        scaled_screen_rect = screen_rect[:2] + tuple(round(dim * dpi) for dim in screen_rect[2:])
+        intended_visible = self._bar_intended_state.get(hwnd, True)
+        should_hide_bar = getattr(bar_widget, "_hide_on_fullscreen", False)
 
-        def enum_windows_proc(hwnd, lparam):
-            try:
-                # Skip invisible/minimized windows
-                if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
-                    return True
+        # We only need to process if hide_on_fullscreen is enabled
+        if not should_hide_bar:
+            return
 
-                # Check if window is on THIS bar's monitor
-                window_monitor = get_monitor_hwnd(hwnd)
-                if window_monitor != bar_monitor:
-                    return True
+        if is_fullscreen_opening:
+            if intended_visible:
+                SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, self._swp_flags)
+                self._bar_intended_state[hwnd] = False
+        else:
+            if not intended_visible:
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, self._swp_flags)
+                self._bar_intended_state[hwnd] = True
 
-                # Skip system windows
-                class_name = win32gui.GetClassName(hwnd)
-                if class_name in self.WINDOW_CLASSES:
-                    return True
 
-                # Skip cloaked windows
-                if self.is_window_cloaked(hwnd):
-                    return True
+class MaximizedWindowWatcher(QObject):
+    """Watches for any maximized window on the bar's monitor and toggles autohide accordingly."""
 
-                # Check if window is fullscreen
-                rect = get_window_rect(hwnd)
-                window_rect = (rect["x"], rect["y"], rect["width"], rect["height"])
+    def __init__(self, bar_widget, parent=None):
+        super().__init__(parent)
+        self.bar_widget = bar_widget
+        self._is_autohide_active = False
+        self._had_autohide_before = False
 
-                if window_rect == scaled_screen_rect:
-                    # Found a fullscreen window on this bar's monitor and stopping enumeration
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(500)
+        self._poll_timer.timeout.connect(self._check_maximized_windows)
+        self._poll_timer.start()
+
+    def _check_maximized_windows(self):
+        """Check if any top-level window is maximized on the bar's monitor."""
+        try:
+            from core.utils.win32.utils import get_monitor_hwnd, is_window_maximized
+
+            bar_monitor = getattr(self.bar_widget, "monitor_hwnd", None)
+            if not bar_monitor:
+                return
+
+            has_maximized = False
+
+            def enum_callback(hwnd, _):
+                nonlocal has_maximized
+                if has_maximized:
                     return False
+                try:
+                    if not win32gui.IsWindowVisible(hwnd):
+                        return True
+                    if not win32gui.GetWindowText(hwnd):
+                        return True
+                    cls_name = win32gui.GetClassName(hwnd)
+                    if cls_name in AppBarManager.EXCLUDED_WINDOW_CLASSES:
+                        return True
+                    if cls_name.endswith(AppBarManager.EXCLUDED_WINDOW_CLASS_SUFFIXES):
+                        return True
+                    window_monitor = get_monitor_hwnd(hwnd)
+                    if window_monitor != bar_monitor:
+                        return True
+                    if is_window_maximized(hwnd):
+                        has_maximized = True
+                        return False
+                except Exception:
+                    pass
+                return True
 
-            except Exception:
-                pass
+            WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.POINTER(ctypes.c_long))
+            callback = WNDENUMPROC(enum_callback)
+            user32.EnumWindows(callback, 0)
 
-            return True
+            if has_maximized and not self._is_autohide_active:
+                self._enable_autohide()
+            elif not has_maximized and self._is_autohide_active:
+                self._disable_autohide()
 
-        try:
-            # Enumerate all windows to find fullscreen ones on this bar's monitor
-            win32gui.EnumWindows(enum_windows_proc, None)
-            return False
         except Exception:
-            return True
+            logging.exception("Failed to check maximized windows")
+
+    def _enable_autohide(self):
+        """Enable autohide because a maximized window was detected."""
+        self._is_autohide_active = True
+        # Remember if autohide was already active before we touched it
+        self._had_autohide_before = (
+            hasattr(self.bar_widget, "_autohide_manager")
+            and self.bar_widget._autohide_manager is not None
+            and self.bar_widget._autohide_manager.is_enabled()
+        )
+        if self._had_autohide_before:
+            return
+        if not self.bar_widget._autohide_manager:
+            self.bar_widget._autohide_manager = AutoHideManager(self.bar_widget, self.bar_widget)
+        if not self.bar_widget._autohide_manager.is_enabled():
+            self.bar_widget._autohide_manager.setup_autohide()
+
+    def _disable_autohide(self):
+        """Disable autohide because no maximized windows remain."""
+        self._is_autohide_active = False
+        # If user already had autohide enabled before, don't disable it
+        if self._had_autohide_before:
+            self._had_autohide_before = False
+            return
+        if hasattr(self.bar_widget, "_autohide_manager") and self.bar_widget._autohide_manager:
+            self.bar_widget._autohide_manager.cleanup()
+            self.bar_widget._autohide_manager = None
+        # Ensure bar is visible
+        if not self.bar_widget.isVisible():
+            self.bar_widget.show()
+
+    def cleanup(self):
+        """Clean up resources."""
+        self._poll_timer.stop()
+        if self._is_autohide_active:
+            self._disable_autohide()
 
 
 class OsThemeManager(QObject):
@@ -400,7 +760,7 @@ class OsThemeManager(QObject):
                     value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
                     return value == 0
         except Exception as e:
-            logging.error(f"Failed to determine Windows theme: {e}")
+            logging.error("Failed to determine Windows theme: %s", e)
             return False
 
     def update_theme_class(self):
@@ -418,14 +778,13 @@ class OsThemeManager(QObject):
             self.target_widget.setProperty("class", class_property)
             self._update_styles(self.target_widget)
             self._is_dark_theme = is_dark_theme
+            ThemeState.set_dark(is_dark_theme)
 
     def _update_styles(self, widget):
         """Update styles for widget and its children by unpolishing and re-polishing"""
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
+        refresh_widget_style(widget)
         for child in widget.findChildren(QWidget):
-            child.style().unpolish(child)
-            child.style().polish(child)
+            refresh_widget_style(child)
 
 
 class BarContextMenu:
@@ -440,9 +799,9 @@ class BarContextMenu:
 
     def show(self, position):
         self._menu = QMenu(self.parent)
-        self._menu.setProperty("class", "context-menu")
+        self._menu.setProperty("class", "context-menu dark" if ThemeState.is_dark() else "context-menu")
         self._menu.aboutToHide.connect(self._on_menu_about_to_hide)
-        qmenu_rounded_corners(self._menu)
+        apply_qmenu_style(self._menu)
 
         # Bar info
         bar_info = self._menu.addAction(f"Bar: {self._bar_name}")
@@ -450,8 +809,10 @@ class BarContextMenu:
 
         # Widgets menu
         widgets_menu = self._menu.addMenu("Active Widgets")
-        widgets_menu.setProperty("class", "context-menu submenu")
-        widgets_menu.aboutToShow.connect(lambda: qmenu_rounded_corners(widgets_menu))
+        widgets_menu.setProperty(
+            "class", "context-menu submenu dark" if ThemeState.is_dark() else "context-menu submenu"
+        )
+        apply_qmenu_style(widgets_menu)
         self._populate_widgets_menu(widgets_menu)
 
         self._menu.addSeparator()
@@ -503,7 +864,7 @@ class BarContextMenu:
                     self.parent._autohide_manager._hide_timer.start(self.parent._autohide_manager._autohide_delay)
 
         except Exception as e:
-            logging.error(f"Failed to restart autohide timer: {e}")
+            logging.error("Failed to restart autohide timer: %s", e)
 
     def _populate_widgets_menu(self, widgets_menu):
         if not any(self._widgets.get(layout) for layout in ["left", "center", "right"]):
@@ -578,7 +939,7 @@ class BarContextMenu:
             widget.hide = controlled_hide
 
         except Exception as e:
-            logging.error(f"Failed to toggle widget {self._get_widget_display_name(widget)}: {e}")
+            logging.error("Failed to toggle widget %s: %s", self._get_widget_display_name(widget), e)
 
     def _get_widget_display_name(self, widget):
         for layout_type, widget_list in self._widgets.items():
@@ -598,7 +959,7 @@ class BarContextMenu:
         try:
             subprocess.Popen("taskmgr", shell=True, creationflags=subprocess.CREATE_NO_WINDOW)
         except Exception as e:
-            logging.error(f"Failed to open Task Manager: {e}")
+            logging.error("Failed to open Task Manager: %s", e)
 
     def _take_screenshot(self):
         """Take a screenshot of the bar with proper padding"""
@@ -654,7 +1015,7 @@ class BarContextMenu:
             self._screenshot_flash()
 
         except Exception as e:
-            logging.error(f"Failed to take screenshot: {e}")
+            logging.error("Failed to take screenshot: %s", e)
 
     def _screenshot_flash(self):
         """Create a flashing effect on the bar when taking screenshot"""
@@ -673,7 +1034,7 @@ class BarContextMenu:
             self.flash_animation.start()
 
         except Exception as e:
-            logging.error(f"Failed to create flash effect: {e}")
+            logging.error("Failed to create flash effect: %s", e)
 
     def _enable_autohide(self):
         """Enable autohide functionality for the bar"""
@@ -687,7 +1048,7 @@ class BarContextMenu:
                 self.parent._autohide_manager.setup_autohide()
 
         except Exception as e:
-            logging.error(f"Failed to enable autohide: {e}")
+            logging.error("Failed to enable autohide: %s", e)
 
     def _disable_autohide(self):
         """Disable autohide functionality"""
@@ -701,4 +1062,88 @@ class BarContextMenu:
                 self.parent.show()
 
         except Exception as e:
-            logging.error(f"Failed to disable autohide: {e}")
+            logging.error("Failed to disable autohide: %s", e)
+
+
+class AutoWidthManager(QObject):
+    """Manages auto-width calculation and resize/reposition for bars with width='auto'."""
+
+    def __init__(self, bar_widget: QWidget, parent=None):
+        super().__init__(parent)
+        self.bar_widget = bar_widget
+        self._current_auto_width = 0
+
+    def update(self) -> int:
+        """Calculate current auto width from the layout size hint. Returns the new width."""
+        layout = self.bar_widget._bar_frame.layout()
+        if layout:
+            layout.activate()
+
+        requested = max(self.bar_widget._bar_frame.sizeHint().width(), 0)
+        available = (
+            self.bar_widget._target_screen.geometry().width()
+            - self.bar_widget._padding["left"]
+            - self.bar_widget._padding["right"]
+        )
+        new_width = min(requested, available)
+        self._current_auto_width = new_width
+        return new_width
+
+    def apply(self, new_width: int) -> None:
+        """Resize and reposition the bar using the supplied auto width."""
+        if new_width < 0:
+            return
+
+        bar_height = self.bar_widget._dimensions["height"]
+        screen_geometry = self.bar_widget._target_screen.geometry()
+        bar_x, bar_y = self.bar_widget.bar_pos(
+            new_width,
+            bar_height,
+            screen_geometry.width(),
+            screen_geometry.height(),
+        )
+
+        self.bar_widget.setGeometry(bar_x, bar_y, new_width, bar_height)
+        self.bar_widget._bar_frame.setGeometry(0, 0, new_width, bar_height)
+
+    def sync(self) -> None:
+        """Ensure auto width matches the layout after a DPI/geometry change."""
+        previous_width = self._current_auto_width
+        new_width = self.update()
+
+        if new_width != previous_width or self.bar_widget.width() != new_width:
+            self.apply(new_width)
+
+
+class BarCliManager(QObject):
+    """Handles CLI show/hide/toggle commands for a bar, including app bar reservation management."""
+
+    def __init__(self, bar_widget: QWidget, parent=None):
+        super().__init__(parent)
+        self.bar_widget = bar_widget
+
+    def handle(self, action: str, screen_name: str) -> None:
+        current_screen_matches = not screen_name or self.bar_widget._target_screen.name() == screen_name
+        if not current_screen_matches:
+            return
+
+        autohide_active = self.bar_widget._autohide_manager and self.bar_widget._autohide_manager.is_enabled()
+        manages_app_bar = self.bar_widget._window_flags["windows_app_bar"] and not autohide_active
+
+        if action == "show":
+            self.bar_widget.show()
+            if manages_app_bar:
+                SystrayAppBarHelper.execute_without_systray_interference(self.bar_widget.update_app_bar)
+        elif action == "hide":
+            if manages_app_bar:
+                SystrayAppBarHelper.execute_without_systray_interference(self.bar_widget.try_remove_app_bar)
+            self.bar_widget.hide()
+        elif action == "toggle":
+            if self.bar_widget.isVisible():
+                if manages_app_bar:
+                    SystrayAppBarHelper.execute_without_systray_interference(self.bar_widget.try_remove_app_bar)
+                self.bar_widget.hide()
+            else:
+                self.bar_widget.show()
+                if manages_app_bar:
+                    SystrayAppBarHelper.execute_without_systray_interference(self.bar_widget.update_app_bar)

@@ -2,8 +2,10 @@
 
 from ctypes import (
     POINTER,
+    WINFUNCTYPE,
     c_int,
     c_long,
+    c_ulong,
     windll,
 )
 from ctypes.wintypes import (
@@ -12,13 +14,17 @@ from ctypes.wintypes import (
     HANDLE,
     HDC,
     HICON,
+    HINSTANCE,
     HMENU,
+    HMONITOR,
     HWND,
     INT,
     LPARAM,
     LPCWSTR,
     LPDWORD,
     LPVOID,
+    MSG,
+    RECT,
     UINT,
     WPARAM,
 )
@@ -29,6 +35,52 @@ from core.utils.win32.structs import (
 from core.utils.win32.typecheck import CArgObject
 
 user32 = windll.user32
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = HWND
+
+# Monitor functions
+MONITORENUMPROC = WINFUNCTYPE(BOOL, HMONITOR, HDC, POINTER(RECT), LPARAM)
+
+user32.EnumDisplayMonitors.argtypes = [HDC, POINTER(RECT), MONITORENUMPROC, LPARAM]
+user32.EnumDisplayMonitors.restype = BOOL
+
+user32.MonitorFromWindow.argtypes = [HWND, DWORD]
+user32.MonitorFromWindow.restype = HMONITOR
+
+# Monitor flags
+MONITOR_DEFAULTTONULL = 0
+MONITOR_DEFAULTTOPRIMARY = 1
+MONITOR_DEFAULTTONEAREST = 2
+
+user32.SetWinEventHook.argtypes = [
+    DWORD,  # eventMin
+    DWORD,  # eventMax
+    HINSTANCE,  # hmodWinEventProc (HMODULE/HINSTANCE)
+    LPVOID,  # lpfnWinEventProc (callback)
+    DWORD,  # idProcess
+    DWORD,  # idThread
+    DWORD,  # dwFlags
+]
+user32.SetWinEventHook.restype = HANDLE
+
+user32.UnhookWinEvent.argtypes = [HANDLE]
+user32.UnhookWinEvent.restype = BOOL
+
+user32.GetMessageW.argtypes = [POINTER(MSG), HWND, UINT, UINT]
+user32.GetMessageW.restype = INT
+
+user32.PeekMessageW.argtypes = [POINTER(MSG), HWND, UINT, UINT, UINT]
+user32.PeekMessageW.restype = BOOL
+
+user32.PostThreadMessageW.argtypes = [DWORD, UINT, WPARAM, LPARAM]
+user32.PostThreadMessageW.restype = BOOL
+
+# Global hotkey functions
+user32.RegisterHotKey.argtypes = [HWND, INT, UINT, UINT]
+user32.RegisterHotKey.restype = BOOL
+
+user32.UnregisterHotKey.argtypes = [HWND, INT]
+user32.UnregisterHotKey.restype = BOOL
 
 user32.DefWindowProcW.argtypes = [HWND, UINT, WPARAM, LPARAM]
 user32.DefWindowProcW.restype = c_long
@@ -90,8 +142,17 @@ user32.PostMessageW.restype = c_int
 user32.SetTimer.argtypes = [HWND, UINT, UINT, LPVOID]
 user32.SetTimer.restype = c_int
 
+user32.KillTimer.argtypes = [HWND, UINT]
+user32.KillTimer.restype = BOOL
+
 user32.FindWindowW.argtypes = [LPCWSTR, LPCWSTR]
 user32.FindWindowW.restype = HWND
+
+user32.SetWindowsHookExW.argtypes = [c_int, LPVOID, HINSTANCE, DWORD]
+user32.SetWindowsHookExW.restype = HANDLE
+
+user32.UnhookWindowsHookEx.argtypes = [HANDLE]
+user32.UnhookWindowsHookEx.restype = BOOL
 
 user32.FindWindowExW.argtypes = [HWND, HWND, LPCWSTR, LPCWSTR]
 user32.FindWindowExW.restype = HWND
@@ -101,6 +162,9 @@ user32.SendMessageW.restype = c_int
 
 user32.IsWindow.argtypes = [HWND]
 user32.IsWindow.restype = BOOL
+
+user32.IsWindowEnabled.argtypes = [HWND]
+user32.IsWindowEnabled.restype = BOOL
 
 user32.GetWindowThreadProcessId.argtypes = [HWND, LPDWORD]
 user32.GetWindowThreadProcessId.restype = DWORD
@@ -116,6 +180,75 @@ user32.GetDC.restype = HDC
 
 user32.ReleaseDC.argtypes = [HANDLE, HDC]
 user32.ReleaseDC.restype = c_int
+
+user32.EnumWindows.argtypes = [LPVOID, LPARAM]
+user32.EnumWindows.restype = BOOL
+
+user32.GetClassNameW.argtypes = [HWND, LPCWSTR, INT]
+user32.GetClassNameW.restype = INT
+
+user32.SetForegroundWindow.argtypes = [HWND]
+user32.SetForegroundWindow.restype = BOOL
+
+# Using LPVOID for the data pointer to avoid hard dependency on struct definition here
+user32.SetWindowCompositionAttribute.argtypes = [HWND, LPVOID]
+user32.SetWindowCompositionAttribute.restype = c_int
+
+# Additional user32 APIs commonly used across the codebase
+user32.GetAncestor.argtypes = [HWND, UINT]
+user32.GetAncestor.restype = HWND
+
+user32.GetLastActivePopup.argtypes = [HWND]
+user32.GetLastActivePopup.restype = HWND
+
+user32.IsWindowVisible.argtypes = [HWND]
+user32.IsWindowVisible.restype = BOOL
+
+user32.GetKeyState.argtypes = [INT]
+user32.GetKeyState.restype = INT
+
+user32.GetWindowLongW.argtypes = [HWND, INT]
+user32.GetWindowLongW.restype = c_long
+
+user32.GetShellWindow.argtypes = []
+user32.GetShellWindow.restype = HWND
+
+user32.ShowWindowAsync.argtypes = [HWND, INT]
+user32.ShowWindowAsync.restype = BOOL
+
+user32.ShowWindow.argtypes = [HWND, INT]
+user32.ShowWindow.restype = BOOL
+
+user32.BringWindowToTop.argtypes = [HWND]
+user32.BringWindowToTop.restype = BOOL
+
+user32.SetActiveWindow.argtypes = [HWND]
+user32.SetActiveWindow.restype = HWND
+
+user32.AttachThreadInput.argtypes = [DWORD, DWORD, BOOL]
+user32.AttachThreadInput.restype = BOOL
+
+user32.SendMessageTimeoutW.argtypes = [HWND, UINT, WPARAM, LPARAM, UINT, UINT, LPVOID]
+user32.SendMessageTimeoutW.restype = c_int
+
+user32.EndTask.argtypes = [HWND, BOOL, BOOL]
+user32.EndTask.restype = BOOL
+
+# Keyboard layout functions - HKL is a HANDLE (c_void_p)
+user32.GetKeyboardLayout.argtypes = [DWORD]
+user32.GetKeyboardLayout.restype = HANDLE
+
+user32.GetKeyboardLayoutList.argtypes = [c_int, HANDLE]
+user32.GetKeyboardLayoutList.restype = c_int
+
+user32.ActivateKeyboardLayout.argtypes = [HANDLE, UINT]
+user32.ActivateKeyboardLayout.restype = HANDLE
+
+user32.LoadKeyboardLayoutW.argtypes = [LPCWSTR, UINT]
+user32.LoadKeyboardLayoutW.restype = HANDLE
+
+user32.GetKeyboardLayoutNameW.argtypes = [LPCWSTR]
+user32.GetKeyboardLayoutNameW.restype = BOOL
 
 
 def DefWindowProc(hwnd: int, uMsg: int, wParam: int, lParam: int) -> int:
@@ -180,7 +313,7 @@ def DeregisterShellHookWindow(hwnd: int) -> bool:
     return user32.DeregisterShellHookWindow(hwnd)
 
 
-def SetProp(hwnd: int, lpString: str, hData: int) -> bool:
+def SetProp(hwnd: int, lpString: str, hData: int | None = None) -> bool:
     return user32.SetPropW(hwnd, lpString, hData)
 
 
@@ -204,8 +337,24 @@ def SetTimer(hwnd: int, nIDEvent: int, uElapse: int, lpTimerFunc: LPVOID | None)
     return user32.SetTimer(hwnd, nIDEvent, uElapse, lpTimerFunc)
 
 
+def KillTimer(hwnd: int, uIDEvent: int):
+    return user32.KillTimer(hwnd, uIDEvent)
+
+
 def FindWindow(lpClassName: str | None, lpWindowName: str | None):
     return user32.FindWindowW(lpClassName, lpWindowName)
+
+
+def SetWindowsHookEx(idHook: int, lpfn: int, hmod: int, dwThreadId: int) -> int:
+    return int(user32.SetWindowsHookExW(idHook, lpfn, hmod, dwThreadId))
+
+
+def UnhookWindowsHookEx(hhk: int) -> bool:
+    return bool(user32.UnhookWindowsHookEx(hhk))
+
+
+def PostThreadMessage(idThread: int, Msg: int, wParam: int, lParam: int) -> bool:
+    return bool(user32.PostThreadMessageW(idThread, Msg, wParam, lParam))
 
 
 def FindWindowEx(
@@ -230,7 +379,11 @@ def IsWindow(hwnd: int) -> bool:
     return user32.IsWindow(hwnd)
 
 
-def GetWindowThreadProcessId(hwnd: int, lpdwProcessId: CArgObject) -> int:
+def IsWindowEnabled(hwnd: int) -> bool:
+    return user32.IsWindowEnabled(hwnd)
+
+
+def GetWindowThreadProcessId(hwnd: int, lpdwProcessId: CArgObject | None) -> int:
     return user32.GetWindowThreadProcessId(hwnd, lpdwProcessId)
 
 
@@ -248,3 +401,118 @@ def GetDC(hwnd: int | None) -> int:
 
 def ReleaseDC(hwnd: int | None, hdc: int) -> int:
     return user32.ReleaseDC(hwnd, hdc)
+
+
+def GetForegroundWindow() -> int:
+    return user32.GetForegroundWindow()
+
+
+def SetWinEventHook(
+    eventMin: int,
+    eventMax: int,
+    hmodWinEventProc: int | None,
+    lpfnWinEventProc: LPVOID,
+    idProcess: int,
+    idThread: int,
+    dwFlags: int,
+) -> int:
+    return user32.SetWinEventHook(eventMin, eventMax, hmodWinEventProc, lpfnWinEventProc, idProcess, idThread, dwFlags)
+
+
+def UnhookWinEvent(hWinEventHook: int) -> bool:
+    return bool(user32.UnhookWinEvent(hWinEventHook))
+
+
+def EnumWindows(lpEnumFunc: LPVOID, lParam: int) -> bool:
+    return bool(user32.EnumWindows(lpEnumFunc, lParam))
+
+
+def GetClassName(hwnd: int, buf_size: int = 256) -> str:
+    from ctypes import create_unicode_buffer
+
+    buf = create_unicode_buffer(buf_size)
+    user32.GetClassNameW(hwnd, buf, buf_size)
+    return buf.value
+
+
+def SetForegroundWindow(hwnd: int) -> bool:
+    return bool(user32.SetForegroundWindow(hwnd))
+
+
+def SetWindowCompositionAttribute(hwnd: int, data: LPVOID) -> int:
+    return user32.SetWindowCompositionAttribute(hwnd, data)
+
+
+def GetAncestor(hwnd: int, ga_flags: int) -> int:
+    return user32.GetAncestor(hwnd, ga_flags)
+
+
+def GetLastActivePopup(hwnd: int) -> int:
+    return user32.GetLastActivePopup(hwnd)
+
+
+def IsWindowVisible(hwnd: int) -> bool:
+    return bool(user32.IsWindowVisible(hwnd))
+
+
+def GetWindowLong(hwnd: int, index: int) -> int:
+    return int(user32.GetWindowLongW(hwnd, index))
+
+
+def GetShellWindow() -> int:
+    return user32.GetShellWindow()
+
+
+def ShowWindowAsync(hwnd: int, cmd_show: int) -> bool:
+    return bool(user32.ShowWindowAsync(hwnd, cmd_show))
+
+
+def ShowWindow(hwnd: int, cmd_show: int) -> bool:
+    return bool(user32.ShowWindow(hwnd, cmd_show))
+
+
+def BringWindowToTop(hwnd: int) -> bool:
+    return bool(user32.BringWindowToTop(hwnd))
+
+
+def SetActiveWindow(hwnd: int) -> int:
+    return user32.SetActiveWindow(hwnd)
+
+
+def AttachThreadInput(id_attach: int, id_attach_to: int, attach: bool) -> bool:
+    return bool(user32.AttachThreadInput(id_attach, id_attach_to, attach))
+
+
+def SendMessageTimeout(
+    hwnd: int,
+    msg: int,
+    wParam: int,
+    lParam: int,
+    fuFlags: int,
+    uTimeout: int,
+    lpdwResult: int | None,
+) -> int:
+    # Accept None for lpdwResult and provide a dummy buffer
+    if lpdwResult is None:
+        tmp = c_ulong()
+        from ctypes import byref as _byref  # local import to avoid polluting namespace
+
+        return user32.SendMessageTimeoutW(hwnd, msg, wParam, lParam, fuFlags, uTimeout, _byref(tmp))
+    return user32.SendMessageTimeoutW(hwnd, msg, wParam, lParam, fuFlags, uTimeout, lpdwResult)
+
+
+def EndTask(hwnd: int, fShutDown: bool, fForce: bool) -> bool:
+    return bool(user32.EndTask(hwnd, fShutDown, fForce))
+
+
+def SendMessageTimeoutW(
+    hwnd: int,
+    msg: int,
+    wParam: int,
+    lParam: int,
+    fuFlags: int,
+    uTimeout: int,
+    lpdwResult,
+) -> int:
+    """Direct wrapper with the wide-character entrypoint name for robustness."""
+    return user32.SendMessageTimeoutW(hwnd, msg, wParam, lParam, fuFlags, uTimeout, lpdwResult)

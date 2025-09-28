@@ -17,20 +17,18 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
 import winreg
 from ctypes import GetLastError
 
-from packaging.version import Version
 from win32con import (
     GENERIC_READ,
     GENERIC_WRITE,
     OPEN_EXISTING,
 )
 
-from core.utils.utilities import app_data_path
+from core.utils.process import is_process_running
 from core.utils.win32.bindings import (
     CloseHandle,
     CreateFile,
@@ -38,28 +36,18 @@ from core.utils.win32.bindings import (
     WriteFile,
 )
 from core.utils.win32.constants import INVALID_HANDLE_VALUE
-from settings import APP_NAME, BUILD_VERSION, CLI_VERSION, RELEASE_CHANNEL
+from settings import APP_NAME, BUILD_VERSION, CLI_VERSION, DEFAULT_CONFIG_DIRECTORY, RELEASE_CHANNEL, SCRIPT_PATH
 
 BUFSIZE = 65536
 YASB_VERSION = BUILD_VERSION
 YASB_CLI_VERSION = CLI_VERSION
 YASB_RELEASE_CHANNEL = RELEASE_CHANNEL
 
-INSTALLATION_PATH = os.path.abspath(os.path.join(__file__, "../../.."))
-EXE_PATH = os.path.join(INSTALLATION_PATH, "yasb.exe")
+EXE_PATH = os.path.join(SCRIPT_PATH, "yasb.exe")
 AUTOSTART_FILE = EXE_PATH if os.path.exists(EXE_PATH) else None
 
 CLI_SERVER_PIPE_NAME = r"\\.\pipe\yasb_pipe_cli"
 LOG_SERVER_PIPE_NAME = r"\\.\pipe\yasb_pipe_log"
-
-
-def is_process_running(process_name: str) -> bool:
-    import psutil
-
-    for proc in psutil.process_iter(["name"]):
-        if proc.info["name"] == process_name:
-            return True
-    return False
 
 
 def write_message(handle: int, msg_dict: dict[str, str]):
@@ -102,12 +90,18 @@ class Format:
     yellow = "\033[93m"
     red = "\033[91m"
     red_bg = "\033[41m"
-    underline = "\033[4m"
     gray = "\033[90m"
     blue = "\033[94m"
+    cyan = "\033[96m"
+    magenta = "\033[95m"
+    underline = "\033[4m"
 
 
 class CustomArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("suggest_on_error", True)
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str):
         print(f"\n{Format.red}Error:{Format.reset} {message}\n")
         sys.exit(2)
@@ -119,6 +113,7 @@ class CLIHandler:
     def __init__(self):
         self.task_handler = CLITaskHandler()
         self.update_handler = CLIUpdateHandler()
+        self.channel_handler = CLIChannelHandler()
 
     def send_command_to_application(self, command: str):
         """
@@ -209,54 +204,186 @@ class CLIHandler:
             print(f"Failed to remove {APP_NAME} from startup: {e}")
 
     def parse_arguments(self):
-        parser = CustomArgumentParser(description="The command-line interface for YASB Reborn.", add_help=False)
-        subparsers = parser.add_subparsers(dest="command", help="Commands")
+        parser = CustomArgumentParser(
+            description="The command-line interface for YASB Reborn.",
+            add_help=False,
+            prog="yasbc",
+        )
+        subparsers = parser.add_subparsers(
+            dest="command",
+            help="Commands",
+        )
 
-        start_parser = subparsers.add_parser("start", help="Start the application")
-        start_parser.add_argument("-s", "--silent", action="store_true", help="Silence print messages")
+        start_parser = subparsers.add_parser(
+            "start",
+            help="Start the application",
+            prog="yasbc start",
+        )
+        start_parser.add_argument(
+            "-s",
+            "--silent",
+            action="store_true",
+            help="Silence print messages",
+        )
 
-        stop_parser = subparsers.add_parser("stop", help="Stop the application")
-        stop_parser.add_argument("-s", "--silent", action="store_true", help="Silence print messages")
-        stop_parser.add_argument("-f", "--force", action="store_true", help="Force stop the application")
+        stop_parser = subparsers.add_parser(
+            "stop",
+            help="Stop the application",
+            prog="yasbc stop",
+        )
+        stop_parser.add_argument(
+            "-s",
+            "--silent",
+            action="store_true",
+            help="Silence print messages",
+        )
+        stop_parser.add_argument(
+            "-f",
+            "--force",
+            action="store_true",
+            help="Force stop the application",
+        )
 
-        reload_parser = subparsers.add_parser("reload", help="Reload the application")
-        reload_parser.add_argument("-s", "--silent", action="store_true", help="Silence print messages")
+        reload_parser = subparsers.add_parser(
+            "reload",
+            help="Reload the application",
+            prog="yasbc reload",
+        )
+        reload_parser.add_argument(
+            "-s",
+            "--silent",
+            action="store_true",
+            help="Silence print messages",
+        )
 
-        subparsers.add_parser("update", help="Update the application")
+        subparsers.add_parser(
+            "update",
+            help="Update the application",
+            add_help=False,
+        )
 
-        enable_autostart_parser = subparsers.add_parser("enable-autostart", help="Enable autostart on system boot")
-        enable_autostart_parser.add_argument("--task", action="store_true", help="Enable autostart as a scheduled task")
+        enable_autostart_parser = subparsers.add_parser(
+            "enable-autostart",
+            help="Enable autostart on system boot",
+            prog="yasbc enable-autostart",
+        )
+        enable_autostart_parser.add_argument(
+            "--task",
+            action="store_true",
+            help="Enable autostart as a scheduled task",
+        )
 
-        disable_autostart_parser = subparsers.add_parser("disable-autostart", help="Disable autostart on system boot")
+        disable_autostart_parser = subparsers.add_parser(
+            "disable-autostart",
+            help="Disable autostart on system boot",
+            prog="yasbc disable-autostart",
+        )
         disable_autostart_parser.add_argument(
-            "--task", action="store_true", help="Disable autostart as a scheduled task"
+            "--task",
+            action="store_true",
+            help="Disable autostart as a scheduled task",
         )
 
-        subparsers.add_parser("monitor-information", help="Show information about connected monitors")
-
-        show_bar_parser = subparsers.add_parser("show-bar", help="Show the bar on a specific screen")
-        show_bar_parser.add_argument("-s", "--screen", type=str, help="Screen name (optional)")
-
-        hide_bar_parser = subparsers.add_parser("hide-bar", help="Hide the bar on a specific screen")
-        hide_bar_parser.add_argument("-s", "--screen", type=str, help="Screen name (optional)")
-
-        toggle_bar_parser = subparsers.add_parser("toggle-bar", help="Toggle the bar on a specific screen")
-        toggle_bar_parser.add_argument("-s", "--screen", type=str, help="Screen name (optional)")
-
-        widget_toggle_parser = subparsers.add_parser("toggle-widget", help="Toggle a widget show/hide")
-        widget_toggle_parser.add_argument("widget_name", type=str, help="Name of the widget to toggle")
-        widget_toggle_parser.add_argument("-s", "--screen", type=str, help="Screen name (optional)")
-        widget_toggle_parser.add_argument("--follow-mouse", action="store_true", help="Follow mouse cursor (optional)")
-        widget_toggle_parser.add_argument(
-            "--follow-focus", action="store_true", help="Follow focused window (optional)"
+        subparsers.add_parser(
+            "monitor-information",
+            help="Show information about connected monitors",
+            add_help=False,
         )
 
-        subparsers.add_parser("reset", help="Restore default config files and clear cache")
+        show_bar_parser = subparsers.add_parser(
+            "show-bar",
+            help="Show the bar on a specific screen",
+            prog="yasbc show-bar",
+        )
+        show_bar_parser.add_argument(
+            "-s",
+            "--screen",
+            type=str,
+            help="Screen name (optional)",
+        )
 
-        subparsers.add_parser("help", help="Show help message")
-        subparsers.add_parser("log", help="Tail yasb process logs (cancel with Ctrl-C)")
-        parser.add_argument("-v", "--version", action="store_true", help="Show program's version number and exit.")
-        parser.add_argument("-h", "--help", action="store_true", help="Show help message")
+        hide_bar_parser = subparsers.add_parser(
+            "hide-bar",
+            help="Hide the bar on a specific screen",
+            prog="yasbc hide-bar",
+        )
+        hide_bar_parser.add_argument(
+            "-s",
+            "--screen",
+            type=str,
+            help="Screen name (optional)",
+        )
+
+        toggle_bar_parser = subparsers.add_parser(
+            "toggle-bar",
+            help="Toggle the bar on a specific screen",
+            prog="yasbc toggle-bar",
+        )
+        toggle_bar_parser.add_argument(
+            "-s",
+            "--screen",
+            type=str,
+            help="Screen name (optional)",
+        )
+
+        # Channel management
+        set_channel_parser = subparsers.add_parser(
+            "set-channel",
+            help="Switch release channels",
+            prog="yasbc set-channel",
+        )
+        set_channel_parser.add_argument(
+            "target_channel",
+            type=str,
+            choices=["stable", "dev"],
+            help="Channel to switch to 'stable' for tested releases or 'dev' for latest updates",
+        )
+
+        subparsers.add_parser(
+            "reset",
+            help="Restore default config files and clear cache",
+            add_help=False,
+        )
+
+        subparsers.add_parser(
+            "config-dir",
+            help="Open config directory in file explorer",
+            add_help=False,
+        )
+
+        subparsers.add_parser(
+            "help",
+            help="Show help message",
+            add_help=False,
+        )
+        subparsers.add_parser(
+            "log",
+            help="Tail yasb process logs (cancel with Ctrl-C)",
+            add_help=False,
+        )
+        subparsers.add_parser(
+            "migrate-config",
+            help="Find and fix deprecated options in config",
+            add_help=False,
+        )
+        parser.add_argument(
+            "-v",
+            "--version",
+            action="store_true",
+            help="Show program's version number and exit.",
+        )
+        parser.add_argument(
+            "-c",
+            "--config",
+            action="store_true",
+            help="Print config directory path",
+        )
+        parser.add_argument(
+            "-h",
+            "--help",
+            action="store_true",
+            help="Show help message",
+        )
         args = parser.parse_args()
 
         if args.command == "start":
@@ -272,6 +399,10 @@ class CLIHandler:
                     # Documentation
                     * Read the docs https://github.com/amnweb/yasb/wiki - how to configure and use YASB
                     * Read the FAQ https://github.com/amnweb/yasb/wiki/FAQ
+                    
+                    # Support the project
+                    * Consider sponsoring the project on GitHub Sponsors or Buy Me a Coffee
+                    * Thank you for using YASB!
                 """)
                 )
             subprocess.Popen(["yasb.exe"])
@@ -312,18 +443,8 @@ class CLIHandler:
             self.send_command_to_application(f"toggle-bar{screen_arg}")
             sys.exit(0)
 
-        elif args.command == "toggle-widget":
-            if not args.widget_name:
-                sys.exit(1)
-            if args.screen:
-                arg = f" --screen {args.screen}" if args.screen else ""
-            elif args.follow_mouse:
-                arg = " --follow-mouse"
-            elif args.follow_focus:
-                arg = " --follow-focus"
-            else:
-                arg = ""
-            self.send_command_to_application(f"toggle-widget {args.widget_name}{arg}")
+        elif args.command == "set-channel":
+            self.channel_handler.switch_channel(args.target_channel)
             sys.exit(0)
 
         elif args.command == "update":
@@ -431,11 +552,8 @@ class CLIHandler:
             from pathlib import Path
 
             # Determine config path
-            config_home = os.environ.get("YASB_CONFIG_HOME")
-            if config_home:
-                config_path = Path(config_home)
-            else:
-                config_path = Path.home() / ".config" / "yasb"
+
+            config_path = Path(DEFAULT_CONFIG_DIRECTORY)
 
             # Stop YASB if it is running
             for proc in ["yasb.exe", "yasb_themes.exe"]:
@@ -453,6 +571,10 @@ class CLIHandler:
                         print(f"Failed to delete {fpath}: {e}")
 
             # Clear all files in app_data_folder if it exists
+            import tempfile
+
+            from core.utils.system import app_data_path
+
             app_data_folder = app_data_path()
             if app_data_folder.exists() and app_data_folder.is_dir():
                 for child in app_data_folder.iterdir():
@@ -466,7 +588,80 @@ class CLIHandler:
                     except Exception as e:
                         print(f"Failed to delete {child}: {e}")
 
+            icons_cache = Path(tempfile.gettempdir()) / "yasb_quick_launch_icons"
+            if icons_cache.exists() and icons_cache.is_dir():
+                try:
+                    shutil.rmtree(icons_cache)
+                    print(f"Deleted folder {icons_cache}")
+                except Exception as e:
+                    print(f"Failed to delete {icons_cache}: {e}")
+
             print("Reset complete.")
+            sys.exit(0)
+
+        elif args.command == "config-dir":
+            try:
+                subprocess.Popen(["explorer", DEFAULT_CONFIG_DIRECTORY])
+            except Exception as e:
+                print(f"Failed to open config directory: {e}")
+            sys.exit(0)
+
+        elif args.command == "migrate-config":
+            from pathlib import Path
+
+            from core.validation.deprecation import migrate_config
+
+            config_path = Path(DEFAULT_CONFIG_DIRECTORY) / "config.yaml"
+            if not config_path.exists():
+                print(f"Config file not found: {config_path}")
+                sys.exit(1)
+
+            try:
+                raw = config_path.read_text(encoding="utf-8")
+            except Exception as e:
+                print(f"Failed to read config: {e}")
+                sys.exit(1)
+
+            new_text, changes = migrate_config(raw)
+            if not changes:
+                print("No deprecated options found. Your config is up to date.")
+                sys.exit(0)
+
+            print(f"\nFound {len(changes)} deprecated option(s) in your config:\n")
+            for change in changes:
+                if change["action"] == "remove":
+                    print(f"  {Format.yellow}{change['path']}{Format.reset}")
+                    print(f"    Will be removed. {change['message']}")
+                elif change["action"] == "rename":
+                    print(
+                        f"  {Format.yellow}{change['path']}{Format.reset} -> {Format.green}{change['new_name']}{Format.reset}"
+                    )
+                    print(f"    Will be renamed. {change['message']}")
+                print()
+
+            confirm = input("Apply changes? (Y/n): ").strip().lower()
+            if confirm not in ["y", "yes", ""]:
+                print("Migration cancelled.")
+                sys.exit(0)
+
+            backup_path = config_path.with_suffix(".yaml.bak")
+            try:
+                backup_path.write_text(raw, encoding="utf-8")
+                print(f"Backup saved to {backup_path}")
+            except Exception as e:
+                print(f"Failed to create backup: {e}")
+                sys.exit(1)
+
+            try:
+                config_path.write_text(new_text, encoding="utf-8")
+                print(f"Config migrated successfully. {len(changes)} option(s) updated.")
+            except Exception as e:
+                print(f"Failed to write config: {e}")
+                sys.exit(1)
+            sys.exit(0)
+
+        elif args.config:
+            print(DEFAULT_CONFIG_DIRECTORY)
             sys.exit(0)
 
         elif args.command == "help" or args.help:
@@ -486,21 +681,30 @@ class CLIHandler:
                   show-bar                  Show the bar on all or a specific screen
                   hide-bar                  Hide the bar on all or a specific screen
                   toggle-bar                Toggle the bar on all or a specific screen
-                  toggle-widget             Toggle a widget show/hide
+                  set-channel               Switch release channels (stable, dev)
                   update                    Update the application
                   log                       Tail yasb process logs (cancel with Ctrl-C)
                   reset                     Restore default config files and clear cache
+                  config-dir                Open config directory in file explorer
+                  migrate-config            Find and fix deprecated options in config
                   help                      Print this message
 
                 {Format.underline}Options{Format.reset}:
                 -v, --version  Print version
+                -c, --config   Print config directory path
                 -h, --help     Print this message
             """)
             )
             sys.exit(0)
 
         elif args.version:
-            version_message = f"YASB Reborn v{YASB_VERSION} ({YASB_RELEASE_CHANNEL})\nYASB-CLI v{YASB_CLI_VERSION}"
+            from core.utils.system import get_architecture
+
+            architecture = get_architecture()
+            arch_suffix = f" {architecture}" if architecture else ""
+            version_message = (
+                f"YASB Reborn v{YASB_VERSION}{arch_suffix} ({YASB_RELEASE_CHANNEL})\nYASB-CLI v{YASB_CLI_VERSION}"
+            )
             print(version_message)
         else:
             print("Unknown command. Use --help for available options.")
@@ -546,8 +750,8 @@ class CLITaskHandler:
         settings.StartWhenAvailable = True
         settings.AllowHardTerminate = True
         settings.ExecutionTimeLimit = "PT0S"
-        settings.Priority = 7
-        settings.MultipleInstances = 0
+        settings.Priority = 4
+        settings.MultipleInstances = 3
         settings.DisallowStartIfOnBatteries = False
         settings.StopIfGoingOnBatteries = False
         settings.Hidden = False
@@ -560,7 +764,7 @@ class CLITaskHandler:
         idle_settings.RestartOnIdle = False
         action = task_def.Actions.Create(0)
         action.Path = EXE_PATH
-        action.WorkingDirectory = INSTALLATION_PATH
+        action.WorkingDirectory = SCRIPT_PATH
         try:
             root_folder.RegisterTaskDefinition("YASB Reborn", task_def, 6, None, None, 3, None)
             print("Task YASB Reborn created successfully.")
@@ -578,6 +782,101 @@ class CLITaskHandler:
             print("Task YASB Reborn deleted successfully.")
         except Exception:
             print("Failed to delete task YASB or task does not exist.")
+
+
+class CLIChannelHandler:
+    """Handles channel management operations."""
+
+    def switch_channel(self, target_channel: str):
+        """Switch to a different release channel.
+
+        Args:
+            target_channel: Target channel ('stable' or 'dev')
+        """
+        import tempfile
+
+        from core.utils.system import get_architecture
+        from core.utils.update_service import get_update_service
+
+        update_service = get_update_service()
+        current_channel = update_service._current_channel
+        architecture = get_architecture()
+
+        # Check if already on target channel
+        if current_channel == target_channel:
+            print(f"\nYou are already on the {target_channel} channel.")
+            sys.exit(0)
+
+        # Check if updates are supported
+        if not architecture:
+            print("\nError: Cannot switch channels - unsupported architecture.")
+            sys.exit(1)
+
+        # Show warning message
+        print(f"\n{Format.yellow}WARNING: Switching release channels{Format.reset}\n")
+        print(
+            f"You are about to switch from {Format.yellow}{current_channel}{Format.reset} to {Format.yellow}{target_channel}{Format.reset} channel.\n"
+        )
+        print("Things to consider:")
+        print("  * Configuration files may be incompatible between versions")
+        print("  * You may need to reconfigure some settings after switching")
+        print("  * Switching channels will download and install a new version of YASB")
+
+        if target_channel == "dev":
+            print("  * Bugs and instability may be present in dev channel")
+            print("  * Read the changelog: https://github.com/amnweb/yasb/releases/tag/dev")
+        else:
+            print("  * Read the changelog: https://github.com/amnweb/yasb/releases")
+
+        print()
+
+        # Ask for confirmation
+        try:
+            user_input = input("Do you want to continue? [y/N]: ").strip().lower()
+            if user_input not in ["y", "yes"]:
+                print("\nChannel switch canceled.")
+                sys.exit(0)
+        except KeyboardInterrupt:
+            print("\n\nChannel switch canceled.")
+            sys.exit(0)
+
+        print(f"\nFetching {Format.magenta}{target_channel}{Format.reset} channel release...")
+
+        try:
+            release_info = update_service.check_for_updates(channel=target_channel, skip_version_check=True, timeout=15)
+            if target_channel == "dev":
+                version_display = f"build {release_info.version.replace('dev-', '')}"
+            else:
+                version_display = f"version {release_info.version}"
+            print(f"Found {Format.magenta}{target_channel}{Format.reset} {version_display}")
+            print(f"Installer {release_info.asset_name}")
+            if release_info.asset_size:
+                print(f"Size {release_info.asset_size / 1024 / 1024:.1f} MB")
+            # Download the MSI
+            temp_dir = tempfile.gettempdir()
+            msi_path = os.path.join(temp_dir, release_info.asset_name)
+
+            # Use CLIUpdateHandler's download method
+            update_handler = CLIUpdateHandler()
+            update_handler.download_yasb(release_info.download_url, msi_path)
+
+            # Kill running processes
+            for proc in ["yasb.exe", "yasb_themes.exe"]:
+                if is_process_running(proc):
+                    subprocess.run(["taskkill", "/f", "/im", proc], creationflags=subprocess.CREATE_NO_WINDOW)
+
+            # Install and restart
+            install_command = f'msiexec /i "{os.path.abspath(msi_path)}" /passive /norestart'
+            run_after_command = f'"{EXE_PATH}"'
+            combined_command = f"{install_command} && {run_after_command}"
+
+            print("Starting installer...")
+            subprocess.Popen(combined_command, shell=True)
+            sys.exit(0)
+
+        except Exception as e:
+            print(f"\nError switching channels: {e}")
+            sys.exit(1)
 
 
 class CLIUpdateHandler:
@@ -599,51 +898,79 @@ class CLIUpdateHandler:
         return None
 
     def update_yasb(self, yasb_version: str):
-        from urllib.request import urlopen
+        """Check for updates and install if available using centralized update service."""
+        import tempfile
 
-        # Fetch the latest tag from the GitHub API
-        api_url = "https://api.github.com/repos/amnweb/yasb/releases/latest"
-        with urlopen(api_url) as response:
-            data = response.read().decode("utf-8")  # Read and decode bytes
-            latest_release = json.loads(data)  # Parse JSON manually
-        tag: str = latest_release["tag_name"].lstrip("v")
-        changelog = "https://github.com/amnweb/yasb/releases/latest"
-        # Step 2: Generate the download link based on the latest tag
-        msi_url = f"https://github.com/amnweb/yasb/releases/download/v{tag}/yasb-{tag}-win64.msi"
-        temp_dir = tempfile.gettempdir()
-        msi_path = os.path.join(temp_dir, f"yasb-{tag}-win64.msi")
-        if Version(tag) <= Version(yasb_version):
-            print("\nYASB Reborn is already up to date.\n")
-            sys.exit(0)
-        print(f"\nYASB Reborn version {Format.underline}{tag}{Format.reset} is available.")
-        print(f"\nChangelog {changelog}")
-        # Ask the user if they want to continue with the update
+        from core.utils.system import get_architecture
+        from core.utils.update_service import get_update_service
+
+        architecture = get_architecture()
+        update_service = get_update_service()
+
+        # Check if updates are supported
+        if not update_service.is_update_supported():
+            if YASB_RELEASE_CHANNEL.startswith("pr-"):
+                print("\nAutomatic updates are disabled for PR build.")
+            else:
+                print("\nUpdates are not supported on this system.")
+            if not architecture:
+                print("Reason: Unsupported architecture")
+            sys.exit(1)
+
+        print("Checking for updates...")
+        arch_suffix = f" ({architecture})" if architecture else ""
+        print(f"Current version {yasb_version}{arch_suffix} ({YASB_RELEASE_CHANNEL})")
+
         try:
-            user_input = input("\nDo you want to continue with the update? (Y/n): ").strip().lower()
-            if user_input not in ["y", "yes", ""]:
-                print("\nUpdate canceled.")
+            release_info = update_service.check_for_updates(timeout=15)
+
+            if release_info is None:
+                print(f"YASB Reborn is already up to date (v{yasb_version}).\n")
                 sys.exit(0)
-        except KeyboardInterrupt:
-            print("\nUpdate canceled.")
+
+            # Update available
+            print(f"Found {Format.cyan}YASB Reborn{Format.reset} Version {release_info.version}")
+            print("Changelog https://github.com/amnweb/yasb/releases/latest")
+            # Ask the user if they want to continue with the update
+            try:
+                user_input = input("\nDo you want to continue with the update? (Y/n): ").strip().lower()
+                if user_input not in ["y", "yes", ""]:
+                    print("\nUpdate canceled.")
+                    sys.exit(0)
+            except KeyboardInterrupt:
+                print("\n\nUpdate canceled.")
+                sys.exit(0)
+
+            # Download the MSI
+            temp_dir = tempfile.gettempdir()
+            msi_path = os.path.join(temp_dir, release_info.asset_name)
+            self.download_yasb(release_info.download_url, msi_path)
+
+            # Kill running processes
+            for proc in ["yasb.exe", "yasb_themes.exe"]:
+                if is_process_running(proc):
+                    subprocess.run(["taskkill", "/f", "/im", proc], creationflags=subprocess.CREATE_NO_WINDOW)
+
+            # Install and restart
+            install_command = f'msiexec /i "{os.path.abspath(msi_path)}" /passive /norestart'
+            run_after_command = f'"{EXE_PATH}"'
+            combined_command = f"{install_command} && {run_after_command}"
+
+            print("Starting installer...")
+            subprocess.Popen(combined_command, shell=True)
             sys.exit(0)
-        # Step 3: Download the latest MSI file
-        self.download_yasb(msi_url, msi_path)
 
-        # Step 4: Run the MSI installer in silent mode and restart the application
-        for proc in ["yasb.exe", "yasb_themes.exe"]:
-            if is_process_running(proc):
-                subprocess.run(["taskkill", "/f", "/im", proc], creationflags=subprocess.CREATE_NO_WINDOW)
-
-        # Construct the install command as a string
-        install_command = f'msiexec /i "{os.path.abspath(msi_path)}" /passive /norestart'
-        run_after_command = f'"{EXE_PATH}"'
-        # combined_command = f'{uninstall_command} && {install_command} && {run_after_command}'
-        combined_command = f"{install_command} && {run_after_command}"
-        # Finally run update and restart the application
-        subprocess.Popen(combined_command, shell=True)
-        sys.exit(0)
+        except Exception as e:
+            print(f"\nFailed to check for updates: {e}")
+            sys.exit(1)
 
     def download_yasb(self, msi_url: str, msi_path: str) -> None:
+        """Download a file with progress bar.
+
+        Args:
+            msi_url: Download URL
+            msi_path: Local file path
+        """
         import urllib.error
         from urllib.request import urlopen
 
@@ -662,7 +989,7 @@ class CLIUpdateHandler:
 
                 downloaded = 0
                 chunk_size = 4096
-
+                print(f"Downloading {Format.magenta}{msi_url}{Format.reset}")
                 with open(msi_path, "wb") as file:
                     while True:
                         chunk = response.read(chunk_size)
@@ -671,9 +998,12 @@ class CLIUpdateHandler:
                         file.write(chunk)
                         downloaded += len(chunk)
                         percent = downloaded / total_length * 100
-                        print(f"\rDownloading {percent:.1f}%", end="")
+                        bar_length = 30
+                        filled = int(bar_length * downloaded / total_length)
+                        bar = "\u2588" * filled + "\u2591" * (bar_length - filled)
+                        print(f"\r{bar} {percent:.1f}%", end="", flush=True)
 
-                print("\rDownload completed.          ")
+                print("\r" + " " * (bar_length + 10) + "\rDownload completed.")
 
         except KeyboardInterrupt:
             print("\nDownload interrupted by user.")

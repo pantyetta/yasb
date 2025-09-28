@@ -1,5 +1,3 @@
-import re
-
 from PyQt6.QtCore import (
     QEasingCurve,
     QEvent,
@@ -11,15 +9,14 @@ from PyQt6.QtCore import (
     pyqtProperty,
 )
 from PyQt6.QtGui import QCursor, QGuiApplication
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
-from core.config import get_stylesheet
+from core.bar_helper import ThemeState
 
 
 class CustomToolTip(QFrame):
     """Custom tooltip widget with enhanced styling and fade effects."""
 
-    _tooltip_stylesheet = None  # Class-level cache for tooltip CSS
     _active_tooltip = None  # Class-level reference to the currently visible tooltip
     _tooltip_pool = []  # Pool of reusable tooltip instances
     _pool_size_limit = 5  # Maximum number of tooltips to keep in pool
@@ -33,10 +30,11 @@ class CustomToolTip(QFrame):
         self._slide_offset = 0
         self._base_pos = None
         self._is_destroyed = False
+        self._position = None  # 'top', 'bottom', or None for auto
 
         # Create label for text content
         self.label = QLabel()
-        self.label.setProperty("class", "tooltip")
+        self.label.setProperty("class", "tooltip dark" if ThemeState.is_dark() else "tooltip")
 
         # cast to int for margins
         self.layout = QHBoxLayout(self)
@@ -115,6 +113,8 @@ class CustomToolTip(QFrame):
         if cls._tooltip_pool:
             tooltip = cls._tooltip_pool.pop()
             tooltip._is_destroyed = False
+            tooltip.label.setProperty("class", "tooltip dark" if ThemeState.is_dark() else "tooltip")
+            tooltip.setStyleSheet(ThemeState.stylesheet())
             return tooltip
         return cls()
 
@@ -132,34 +132,8 @@ class CustomToolTip(QFrame):
             tooltip.deleteLater()
 
     def apply_stylesheet(self):
-        """Apply the tooltip stylesheet from the cached class-level variable."""
-        if CustomToolTip._tooltip_stylesheet is None:
-            stylesheet = get_stylesheet()
-            extracted = self.extract_class_styles(stylesheet, ["tooltip"])
-            if not extracted.strip():
-                # Default style if class .tooltip is not found in the stylesheet
-                extracted = (
-                    ".tooltip {"
-                    "background-color: #18191a;"
-                    "border: 1px solid #36383a;"
-                    "border-radius: 4px;"
-                    "color: #a6adc8;"
-                    "padding: 6px 12px;"
-                    "font-size: 13px;"
-                    "font-family: 'Segoe UI';"
-                    "font-weight: 600;"
-                    "margin-top: 4px;"
-                    "}"
-                )
-            CustomToolTip._tooltip_stylesheet = extracted
-        self.setStyleSheet(CustomToolTip._tooltip_stylesheet)
-
-    def extract_class_styles(self, stylesheet, classes):
-        pattern = re.compile(
-            r"(\.({})\s*\{{[^}}]*\}})".format("|".join(re.escape(cls) for cls in classes)), re.MULTILINE
-        )
-        matches = pattern.findall(stylesheet)
-        return "\n".join(match[0] for match in matches)
+        """Apply the tooltip stylesheet from ThemeState."""
+        self.setStyleSheet(ThemeState.stylesheet())
 
     def get_opacity(self):
         return self._opacity
@@ -196,16 +170,30 @@ class CustomToolTip(QFrame):
         # Center horizontally on widget
         x = widget_geometry.center().x() - (self.width() // 2)
 
-        # Position vertically (prefer below, but above if no space)
+        # Position vertically based on preference
         space_below = screen_geometry.bottom() - widget_geometry.bottom()
         space_above = widget_geometry.top() - screen_geometry.top()
 
-        if space_below >= self.height() + 5:
-            y = widget_geometry.bottom() + 5
-        elif space_above >= self.height() + 5:
-            y = widget_geometry.top() - self.height() - 5
+        if self._position == "top":
+            # Force top position if there's space, otherwise fallback to bottom
+            if space_above >= self.height() + 5:
+                y = widget_geometry.top() - self.height() - 5
+            else:
+                y = widget_geometry.bottom() + 5
+        elif self._position == "bottom":
+            # Force bottom position if there's space, otherwise fallback to top
+            if space_below >= self.height() + 5:
+                y = widget_geometry.bottom() + 5
+            else:
+                y = widget_geometry.top() - self.height() - 5
         else:
-            y = widget_geometry.bottom() + 5  # Default to below
+            # Auto: prefer below, but above if no space
+            if space_below >= self.height() + 5:
+                y = widget_geometry.bottom() + 5
+            elif space_above >= self.height() + 5:
+                y = widget_geometry.top() - self.height() - 5
+            else:
+                y = widget_geometry.bottom() + 5  # Default to below
 
         # Clamp to screen bounds
         x = max(screen_geometry.left(), min(x, screen_geometry.right() - self.width()))
@@ -284,12 +272,13 @@ class CustomToolTip(QFrame):
 class TooltipEventFilter(QObject):
     """Event filter that shows/hides a custom tooltip with delay."""
 
-    def __init__(self, widget, tooltip_text, delay: int, parent=None):
+    def __init__(self, widget, tooltip_text, delay: int, position=None, parent=None):
         super().__init__(parent)
         self.widget = widget
         self.tooltip_text = tooltip_text
         self.tooltip = None
         self.hover_delay = delay
+        self.position = position  # 'top', 'bottom', or None for auto
         self.hide_timer = QTimer(self)
         self.hide_timer.setSingleShot(True)
         self.hide_timer.timeout.connect(self._hide_tooltip)
@@ -323,6 +312,7 @@ class TooltipEventFilter(QObject):
     def show_tooltip(self):
         if not self.tooltip:
             self.tooltip = CustomToolTip.get_or_create_tooltip()
+            self.tooltip._position = self.position  # Set position preference
 
         # Update content if tooltip is visible, otherwise show it
         if self.tooltip.isVisible():
@@ -379,6 +369,8 @@ class TooltipEventFilter(QObject):
             self._mouse_inside = False
 
     def eventFilter(self, obj, event):
+        if not isinstance(obj, QObject):
+            return False
         if obj is self.widget:
             if event.type() == QEvent.Type.Enter:
                 self._mouse_inside = True
@@ -399,21 +391,25 @@ class TooltipEventFilter(QObject):
         return super().eventFilter(obj, event)
 
 
-def set_tooltip(widget, text, delay=400):
+def set_tooltip(widget: QWidget, text: str, delay: int = 400, position: str | None = None):
     """Set a tooltip to a widget in a declarative way.
 
     Args:
         widget: The widget to attach the tooltip to.
         text: The tooltip text.
         delay: Tooltip delay in ms, tooltip will show after this delay, default is 400ms.
+        position: Optional position preference - 'top' or 'bottom'. If None, auto-positions based on available space.
     """
     if not text:
         return
 
     if hasattr(widget, "_tooltip_filter"):
         widget._tooltip_filter.update_tooltip_text(text)
+        # Update position if provided
+        if position is not None:
+            widget._tooltip_filter.position = position
     else:
-        event_filter = TooltipEventFilter(widget, text, delay, widget)
+        event_filter = TooltipEventFilter(widget, text, delay, position, widget)
         widget.setMouseTracking(True)
         widget.installEventFilter(event_filter)
         widget._tooltip_filter = event_filter

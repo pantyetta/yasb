@@ -4,39 +4,38 @@
 
 ```py
 class MyWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
-    def __init__(self, label: str, label_alt: str, container_padding: dict[str, int], animation: dict[str, str]):
+    validation_schema = MyWidgetConfig
+    def __init__(self, config: MyWidgetConfig):
         super().__init__(class_name="my-widget")
         # Your initialization code here
 ```
 
 ## 2. Define options, callbacks, and layout:
 
--   Add your constructor parameters (e.g., labels, icons, update intervals).
+-   Constructor only accepts one parameter: `config`.
+-   `config` is a Pydantic `BaseModel` defined in `src/core/validation/widgets/`.
 -   Handle animations, container padding, or special keys.
 
 ## 3. Set up the widget container and layout:
 
+Use the `_init_container()` method inherited from `BaseWidget` to create the standard container:
+
 ```py
-self._widget_container_layout = QHBoxLayout()
-self._widget_container_layout.setContentsMargins(self._padding['left'], self._padding['top'], self._padding['right'], self._padding['bottom'])
-self._widget_container = QWidget()
-self._widget_container.setLayout(self._widget_container_layout)
-self.widget_layout.addWidget(self._widget_container)
+self._init_container()
 ```
 
-## 4. Use **build_widget_label(self, label, label_alt, shadow)** for dynamic labels:
+This creates `self._widget_container_layout` (QHBoxLayout), `self._widget_container` (QFrame with class `"widget-container"`), adds it to `self.widget_layout`, and initializes `self._widgets` and `self._widgets_alt` as empty lists.
 
--   This method allows you to create labels with icons and text dynamically.
+## 4. Use **self.build_widget_label(label, label_alt)** for dynamic labels:
+
+-   This method (inherited from `BaseWidget`) allows you to create labels with icons and text dynamically.
 
 ```py
-from core.utils.utilities import build_widget_label
-build_widget_label(self, self._label_content, self._label_alt_content, self._label_shadow)
+self.build_widget_label(self.config.label, self.config.label_alt)
 ```
-of without shadow and alt label:
+or without alt label:
 ```py
-from core.utils.utilities import build_widget_label
-build_widget_label(self, self._label_content, None, None)
+self.build_widget_label(self.config.label, None)
 ```
 
 -   Or use a custom function if needed - the **build_widget_label()** method:
@@ -86,7 +85,6 @@ build_widget_label(self, self._label_content, None, None)
                  label = QLabel(part)
                  label.setProperty("class", "label")
              label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-             label.setCursor(Qt.CursorShape.PointingHandCursor)
              self._widget_container_layout.addWidget(label)
              widgets.append(label)
              if is_alt:
@@ -101,20 +99,54 @@ build_widget_label(self, self._label_content, None, None)
 ## 5. Create validation schema for your widget options:
 
 -   validation files are located in `src/core/validation/widgets/`
+-   `validation_schema` is Pydantic model that inherits from `CustomBaseModel` located in `src/core/validation/widgets/base_model.py`
+-   `strict` typing is required for all fields in the validation model. Otherwise, Pydantic validation will fail.
+-   main validation model name should be in the format of `<WidgetName>Config` for example `CpuConfig` or `BrightnessConfig`.
+-   secondary validation models (also inherited from `CustomBaseModel`) can be named arbitrarily, but it's recommended to use `<FieldName>Config` for consistency.
+-   `base_model.py` also contains shared models like `KeybindingConfig`, `CallbacksConfig`, etc.
+-   if custom defaults are required for those shared models then a new secondary model should be defined and it should inherit from on of those base shared models.
+-   mutable defaults are accepted in Pydantic models (for example `keybindings: list[KeybindingConfig] = []`). `default_factory` is not required unless specifically needed in that case.
 
 ```py
-from core.validation.widgets.yasb.my_widget import VALIDATION_SCHEMA
+from core.validation.widgets.yasb.my_widget import MyWidgetConfig
 
 class MyWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
+    validation_schema = MyWidgetConfig
 ```
+
+```py
+# Secondary model inheriting from CustomBaseModel
+class ProgressBarConfig(CustomBaseModel):
+    enabled: bool = False
+    size: int = Field(default=18, ge=8, le=64)
+    thickness: int = Field(default=3, ge=1, le=10)
+    color: str | list[str] = "#00C800"
+    background_color: str = "#3C3C3C"
+    position: str = "left"
+    animation: bool = True
+
+# Secondary model inheriting from shared CallbacksConfig
+class BrightnessCallbacksConfig(CallbacksConfig):
+    on_left: str = "toggle_label"
+
+# Main model inheriting from CustomBaseModel
+class BrightnessConfig(CustomBaseModel):
+    label: str = "{icon}"
+    label_alt: str = "Brightness {percent}%"
+    progress_bar: ProgressBarConfig = ProgressBarConfig()
+    callbacks: BrightnessCallbacksConfig = BrightnessCallbacksConfig()
+    keybindings: list[KeybindingConfig] = [] # <-- Mutable defaults are accepted in Pydantic models
+    # other fields...
+```
+
+For more information on Pydantic models refer to the [Pydantic documentation](https://docs.pydantic.dev/latest/usage/models/).
 
 ## 6. Use real-world examples for reference:
 
 -   [`CustomWidget`](https://github.com/amnweb/yasb/blob/main/src/core/widgets/yasb/custom.py)
 -   [`ApplicationsWidget`](https://github.com/amnweb/yasb/blob/main/src/core/widgets/yasb/applications.py)
 -   [`HomeWidget`](https://github.com/amnweb/yasb/blob/main/src/core/widgets/yasb/home.py)
--   [`CPU`](https://github.com/amnweb/yasb/blob/main/src/core/widgets/yasb/cpu.py)
+-   [`CpuWidget`](https://github.com/amnweb/yasb/blob/main/src/core/widgets/yasb/cpu.py)
 
 ## 7. Register callbacks and methods:
 
@@ -131,11 +163,6 @@ my_widget:
     type: "yasb.my_widget.MyWidget"
     options:
         label: "<span>\ue71a</span>"
-        container_padding:
-            top: 0
-            left: 0
-            bottom: 0
-            right: 0
         animation:
             enabled: true
             type: "fadeInOut"

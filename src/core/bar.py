@@ -1,15 +1,24 @@
 import logging
 
-from PyQt6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QScreen
 from PyQt6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QWidget
 
-from core.bar_helper import AutoHideManager, BarContextMenu, FullscreenManager, OsThemeManager
-from core.event_service import EventService
+from core.bar_helper import (
+    AppBarManager,
+    AutoHideManager,
+    AutoWidthManager,
+    BarAnimationManager,
+    BarCliManager,
+    BarContextMenu,
+    MaximizedWindowWatcher,
+    OsThemeManager,
+)
+from core.events.service import EventService
 from core.utils.utilities import is_valid_percentage_str, percent_to_float
-from core.utils.win32.blurWindow import Blur
-from core.utils.win32.utilities import get_monitor_hwnd
-from core.validation.bar import BAR_DEFAULTS
+from core.utils.win32.backdrop import enable_blur
+from core.utils.win32.utils import get_monitor_hwnd
+from core.validation.bar import BarConfig
 from settings import APP_BAR_TITLE
 
 try:
@@ -29,50 +38,41 @@ class Bar(QWidget):
         bar_name: str,
         bar_screen: QScreen,
         stylesheet: str,
-        widgets: dict[str, list],
-        layouts: dict[str, dict[str, bool | str]],
-        widget_config: dict = None,
+        widgets: dict[str, list[QWidget]],
+        config: BarConfig,
         init: bool = False,
-        class_name: str = BAR_DEFAULTS["class_name"],
-        context_menu: bool = BAR_DEFAULTS["context_menu"],
-        alignment: dict = BAR_DEFAULTS["alignment"],
-        blur_effect: dict = BAR_DEFAULTS["blur_effect"],
-        animation: dict = BAR_DEFAULTS["animation"],
-        window_flags: dict = BAR_DEFAULTS["window_flags"],
-        dimensions: dict = BAR_DEFAULTS["dimensions"],
-        padding: dict = BAR_DEFAULTS["padding"],
     ):
         super().__init__()
+        self.config = config
         self._event_service = EventService()
         self.hide()
         self.setScreen(bar_screen)
         self._bar_id = bar_id
         self._bar_name = bar_name
-        self._alignment = alignment
+        self._alignment = self.config.alignment.model_dump()
         self._align = self._alignment["align"]
-        self._window_flags = window_flags
-        self._dimensions = dimensions
-        self._padding = padding
-        self._animation = animation
-        self._context_menu = context_menu
-        self._layouts = layouts
+        self._window_flags = self.config.window_flags.model_dump()
+        self._dimensions = self.config.dimensions.model_dump()
+        self._padding = self.config.padding.model_dump()
+        self._animation = self.config.animation.model_dump()
+        self._context_menu = self.config.context_menu
+        self._layouts = self.config.layouts
         self._autohide_bar = self._window_flags["auto_hide"]
         self._widgets = widgets  # Store widgets reference for context menu
-        self._widget_config_map = widget_config or {}
-
+        self._widget_config_map = self.config.widgets.model_dump() or {}
+        self._is_auto_width = str(self.config.dimensions.width).lower() == "auto"
         self._os_theme_manager = None
-        self._fullscreen_manager = None
         self._autohide_manager = None
+        self._maximized_watcher = None
+        self._animation_manager = None
+        self._auto_width_manager = None
+        self._cli_manager = None
+        self._target_screen = bar_screen
 
-        self.screen_name = self.screen().name()
+        self.screen_name = self._target_screen.name()
         self.app_bar_edge = (
             app_bar.AppBarEdge.Top if self._alignment["position"] == "top" else app_bar.AppBarEdge.Bottom
         )
-
-        if self._window_flags["windows_app_bar"] and IMPORT_APP_BAR_MANAGER_SUCCESSFUL:
-            self.app_bar_manager = app_bar.Win32AppBar()
-        else:
-            self.app_bar_manager = None
 
         self.setWindowTitle(APP_BAR_TITLE)
         self.setStyleSheet(stylesheet)
@@ -81,51 +81,67 @@ class Bar(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
+        self._bar_frame = QFrame(self)
+        self._bar_frame.setProperty("class", f"bar {self.config.class_name}")
+
+        if IMPORT_APP_BAR_MANAGER_SUCCESSFUL:
+            self.app_bar_manager = app_bar.Win32AppBar()
+        else:
+            self.app_bar_manager = None
+
         if self._window_flags["always_on_top"]:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
 
-        self._bar_frame = QFrame(self)
-        self._bar_frame.setProperty("class", f"bar {class_name}")
-
-        # Initialize the OS theme manager
         try:
             self._os_theme_manager = OsThemeManager(self._bar_frame, self)
             self._os_theme_manager.update_theme_class()
         except Exception as e:
-            logging.error(f"Failed to initialize theme manager: {e}")
+            logging.error("Failed to initialize theme manager: %s", e)
             self._os_theme_manager = None
 
-        # Initialize fullscreen manager
-        if self._window_flags["hide_on_fullscreen"] and self._window_flags["always_on_top"]:
-            try:
-                self._fullscreen_manager = FullscreenManager(self, self)
-            except Exception as e:
-                logging.error(f"Failed to initialize fullscreen manager: {e}")
-                self._fullscreen_manager = None
+        self._hide_on_fullscreen = self._window_flags["hide_on_fullscreen"] and self._window_flags["always_on_top"]
 
         self.position_bar(init)
         self.monitor_hwnd = get_monitor_hwnd(int(self.winId()))
+
         self._add_widgets(widgets)
 
-        if blur_effect["enabled"]:
-            Blur(
-                self.winId(),
-                Acrylic=blur_effect["acrylic"],
-                DarkMode=blur_effect["dark_mode"],
-                RoundCorners=blur_effect["round_corners"],
-                RoundCornersType=blur_effect["round_corners_type"],
-                BorderColor=blur_effect["border_color"],
-            )
+        if self._is_auto_width:
+            self._auto_width_manager = AutoWidthManager(self, self)
+            self._bar_frame.installEventFilter(self)
+            QTimer.singleShot(0, self._auto_width_manager.sync)
 
-        self.screen().geometryChanged.connect(self.on_geometry_changed, Qt.ConnectionType.QueuedConnection)
+        self._target_screen.geometryChanged.connect(self.on_geometry_changed, Qt.ConnectionType.QueuedConnection)
 
-        self.handle_bar_management.connect(self._handle_bar_management)
+        self._cli_manager = BarCliManager(self, self)
+        self.handle_bar_management.connect(self._cli_manager.handle)
         self._event_service.register_event("handle_bar_cli", self.handle_bar_management)
 
-        # Initialize autohide manager
+        # Initialize animation manager
+        self._animation_manager = BarAnimationManager(self, self)
+        # If animation is enabled, initial show uses fade effect because of DWM issues
+        self._initial_show = True
+
+        if (self._hide_on_fullscreen or self._window_flags["windows_app_bar"]) and self.app_bar_manager:
+            AppBarManager().register_bar(int(self.winId()), self)
+
+        self.update_app_bar()
+
         if self._window_flags["auto_hide"]:
             self._autohide_manager = AutoHideManager(self, self)
             self._autohide_manager.setup_autohide()
+
+        if self._window_flags["hide_on_maximized"] and not self._window_flags["windows_app_bar"]:
+            self._maximized_watcher = MaximizedWindowWatcher(self, self)
+
+        if self.config.blur_effect.enabled:
+            enable_blur(
+                self.winId(),
+                DarkMode=self.config.blur_effect.dark_mode,
+                RoundCorners=self.config.blur_effect.round_corners,
+                RoundCornersType=self.config.blur_effect.round_corners_type,
+                BorderColor=self.config.blur_effect.border_color,
+            )
 
         self.show()
 
@@ -134,20 +150,35 @@ class Bar(QWidget):
         return self._bar_id
 
     def on_geometry_changed(self, geo: QRect) -> None:
-        logging.info(f"Screen geometry changed. Updating position for bar ({self.bar_id})")
+        logging.info(
+            "Screen geometry changed. Updating position for bar %s on screen %s",
+            self._bar_name,
+            self._target_screen.name(),
+        )
         self.position_bar()
+        # Re-register AppBar when screen config changes (resolution/monitor added/removed)
+        self.update_app_bar()
 
         if self._autohide_manager and self._autohide_manager.is_enabled():
             self._autohide_manager.setup_detection_zone()
 
-    def try_add_app_bar(self, scale_screen_height=False) -> None:
+        if self._is_auto_width and self._auto_width_manager:
+            QTimer.singleShot(0, self._auto_width_manager.sync)
+
+    def update_app_bar(self) -> None:
         if self.app_bar_manager:
+            # Always register AppBar for notifications, but only reserve space when windows_app_bar is true
+            reserve_space = self._window_flags["windows_app_bar"]
+            scale_screen_height = self._target_screen.devicePixelRatio() > 1.0
             self.app_bar_manager.create_appbar(
                 self.winId().__int__(),
                 self.app_bar_edge,
                 self._dimensions["height"] + self._padding["top"] + self._padding["bottom"],
-                self.screen(),
+                self._target_screen,
                 scale_screen_height,
+                self._bar_name,
+                reserve_space,
+                self._window_flags["always_on_top"],
             )
 
     def try_remove_app_bar(self) -> None:
@@ -155,8 +186,8 @@ class Bar(QWidget):
             self.app_bar_manager.remove_appbar()
 
     def bar_pos(self, bar_w: int, bar_h: int, screen_w: int, screen_h: int) -> tuple[int, int]:
-        screen_x = self.screen().geometry().x()
-        screen_y = self.screen().geometry().y()
+        screen_x = self._target_screen.geometry().x()
+        screen_y = self._target_screen.geometry().y()
 
         if self._align == "center" or self._alignment.get("center", False):
             available_x = screen_x + self._padding["left"]
@@ -187,12 +218,16 @@ class Bar(QWidget):
         bar_width = self._dimensions["width"]
         bar_height = self._dimensions["height"]
 
-        screen_width = self.screen().geometry().width()
-        screen_height = self.screen().geometry().height()
+        screen_width = self._target_screen.geometry().width()
+        screen_height = self._target_screen.geometry().height()
 
-        scale_state = self.screen().devicePixelRatio() > 1.0
+        if self._is_auto_width:
+            if self._bar_frame.layout() is not None:
+                bar_width = self._auto_width_manager.update() if self._auto_width_manager else 0
+            else:
+                bar_width = 0
 
-        if is_valid_percentage_str(str(self._dimensions["width"])):
+        elif is_valid_percentage_str(str(self._dimensions["width"])):
             percent = percent_to_float(self._dimensions["width"])
             bar_width = int(screen_width * percent)
 
@@ -205,7 +240,6 @@ class Bar(QWidget):
 
         self.setGeometry(bar_x, bar_y, bar_width, bar_height)
         self._bar_frame.setGeometry(0, 0, bar_width, bar_height)
-        self.try_add_app_bar(scale_screen_height=scale_state)
 
     def _add_widgets(self, widgets: dict[str, list] = None):
         bar_layout = QGridLayout()
@@ -213,7 +247,7 @@ class Bar(QWidget):
         bar_layout.setSpacing(0)
 
         for column_num, layout_type in enumerate(["left", "center", "right"]):
-            config = self._layouts[layout_type]
+            config = self.config.layouts.model_dump()[layout_type]
             layout = QHBoxLayout()
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(0)
@@ -244,45 +278,33 @@ class Bar(QWidget):
         self._bar_frame.setLayout(bar_layout)
 
     def show_bar(self):
-        self.setWindowOpacity(0.0)
-        self.opacity_animation = QPropertyAnimation(self, b"windowOpacity")
-        self.opacity_animation.setDuration(self._animation["duration"])
-        self.opacity_animation.setStartValue(0.0)
-        self.opacity_animation.setEndValue(1.0)
-        self.opacity_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self.opacity_animation.start()
+        if self._animation_manager:
+            self._animation_manager.show_bar()
 
     def hide_bar(self):
-        self.opacity_animation = QPropertyAnimation(self, b"windowOpacity")
-        self.opacity_animation.setDuration(self._animation["duration"])
-        self.opacity_animation.setStartValue(1.0)
-        self.opacity_animation.setEndValue(0.0)
-        self.opacity_animation.setEasingCurve(QEasingCurve.Type.InCubic)
-        self.opacity_animation.finished.connect(self._on_hide_bar_finished)
-        self.opacity_animation.start()
-
-    def _on_hide_bar_finished(self):
-        super().hide()
-        self.setWindowOpacity(1.0)
+        if self._animation_manager:
+            self._animation_manager.hide_bar()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self._animation["enabled"]:
-            try:
+        if self._animation.get("enabled", False) and self._animation_manager:
+            # Use fade on initial show to avoid DWM blur/shadow flash with slide
+            if getattr(self, "_initial_show", False):
+                self._initial_show = False
+                self._animation_manager._start_fade(True)
+            else:
                 self.show_bar()
-            except AttributeError:
-                logging.error("Animation not initialized.")
-
-        # Start fullscreen monitoring when bar is shown
-        if self._fullscreen_manager and not hasattr(self, "_fullscreen_monitoring_started"):
-            self._fullscreen_manager.start_monitoring()
-            self._fullscreen_monitoring_started = True
 
     def closeEvent(self, event):
-        if self._fullscreen_manager:
-            self._fullscreen_manager.stop_monitoring()
+        if self._hide_on_fullscreen and self.app_bar_manager:
+            AppBarManager().unregister_bar(int(self.winId()))
+
+        if self._maximized_watcher:
+            self._maximized_watcher.cleanup()
         if self._autohide_manager:
             self._autohide_manager.cleanup()
+        if self._animation_manager:
+            self._animation_manager.cleanup()
         self.try_remove_app_bar()
 
     def changeEvent(self, event: QEvent) -> None:
@@ -291,24 +313,27 @@ class Bar(QWidget):
                 self._os_theme_manager.update_theme_class()
         super().changeEvent(event)
 
+    def eventFilter(self, obj, event):
+        if (
+            self._is_auto_width
+            and self._auto_width_manager
+            and obj == self._bar_frame
+            and event.type() == QEvent.Type.LayoutRequest
+        ):
+            previous_width = self._auto_width_manager._current_auto_width
+            new_width = self._auto_width_manager.update()
+            if new_width != previous_width:
+                self._auto_width_manager.apply(new_width)
+
+        return super().eventFilter(obj, event)
+
     def hide(self):
-        if self.isVisible() and self._animation["enabled"]:
-            self.hide_bar()
+        if getattr(self, "_skip_animation", False):
+            super().hide()
+        elif self.isVisible() and self._animation.get("enabled") and self._animation_manager:
+            self._animation_manager.hide_bar()
         else:
             super().hide()
-
-    def _handle_bar_management(self, action, screen_name):
-        current_screen_matches = not screen_name or self.screen().name() == screen_name
-        if current_screen_matches:
-            if action == "show":
-                self.show()
-            elif action == "hide":
-                self.hide()
-            elif action == "toggle":
-                if self.isVisible():
-                    self.hide()
-                else:
-                    self.show()
 
     def contextMenuEvent(self, event):
         """Handle right-click context menu"""

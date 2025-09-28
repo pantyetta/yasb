@@ -3,21 +3,25 @@ import os
 import re
 
 from PyQt6.QtCore import QPropertyAnimation, QRectF, Qt, QTimer, pyqtProperty
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPen
+from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from core.utils.utilities import PopupWidget, ToastNotifier, add_shadow, build_progress_widget, build_widget_label
-from core.utils.widgets.animation_manager import AnimationManager
-from core.validation.widgets.yasb.pomodoro import VALIDATION_SCHEMA
+from core.utils.utilities import (
+    PopupWidget,
+    ToastNotifier,
+    build_progress_widget,
+    refresh_widget_style,
+)
+from core.validation.widgets.yasb.pomodoro import PomodoroConfig
 from core.widgets.base import BaseWidget
 from settings import SCRIPT_PATH
 
 
 class PomodoroWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
+    validation_schema = PomodoroConfig
 
     # Shared state for all PomodoroWidget instances
-    _instances: list["PomodoroWidget"] = []
+    _instances: list[PomodoroWidget] = []
     _shared_timer: QTimer | None = None
     _shared_state = {
         "is_running": False,
@@ -29,85 +33,31 @@ class PomodoroWidget(BaseWidget):
         "session_count": 0,
     }
 
-    def __init__(
-        self,
-        label: str,
-        label_alt: str,
-        work_duration: int,
-        break_duration: int,
-        long_break_duration: int,
-        long_break_interval: int,
-        auto_start_breaks: bool,
-        auto_start_work: bool,
-        sound_notification: bool,
-        show_notification: bool,
-        session_target: int,
-        hide_on_break: bool,
-        icons: dict,
-        animation: dict,
-        container_padding: dict,
-        callbacks: dict,
-        menu: dict,
-        label_shadow: dict = None,
-        container_shadow: dict = None,
-        progress_bar: dict = None,
-    ):
-        super().__init__(class_name="pomodoro-widget")
-
+    def __init__(self, config: PomodoroConfig):
+        super().__init__(class_name=f"pomodoro-widget {config.class_name}")
+        self.config = config
         self._show_alt_label = False
-        self._label_content = label
-        self._label_alt_content = label_alt
-        self._work_duration = work_duration * 60
-        self._break_duration = break_duration * 60
-        self._long_break_duration = long_break_duration * 60
-        self._long_break_interval = long_break_interval
-        self._auto_start_breaks = auto_start_breaks
-        self._auto_start_work = auto_start_work
-        self._sound_notification = sound_notification
-        self._show_notification = show_notification
-        self._session_target = session_target
-        self._hide_on_break = hide_on_break
-        self._icons = icons
-        self._animation = animation
-        self._padding = container_padding
-        self._menu_config = menu
-        self._label_shadow = label_shadow
-        self._container_shadow = container_shadow
-        self._progress_bar = progress_bar
-
         self.progress_widget = None
-        self.progress_widget = build_progress_widget(self, self._progress_bar)
+        self.progress_widget = build_progress_widget(self, self.config.progress_bar.model_dump())
         # Add this instance to the shared instances list
         if self not in PomodoroWidget._instances:
             PomodoroWidget._instances.append(self)
 
         # Initialize shared state if first instance
         if PomodoroWidget._shared_state["remaining_time"] is None:
-            PomodoroWidget._shared_state["remaining_time"] = self._work_duration
+            PomodoroWidget._shared_state["remaining_time"] = self.config.work_duration * 60
 
-        self._widget_container_layout = QHBoxLayout()
-        self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(
-            self._padding["left"], self._padding["top"], self._padding["right"], self._padding["bottom"]
-        )
-
-        # Initialize container
-        self._widget_container = QWidget()
-        self._widget_container.setLayout(self._widget_container_layout)
-        self._widget_container.setProperty("class", "widget-container")
-        add_shadow(self._widget_container, self._container_shadow)
-        self.widget_layout.addWidget(self._widget_container)
-
-        build_widget_label(self, self._label_content, self._label_alt_content, self._label_shadow)
+        self._init_container()
+        self.build_widget_label(self.config.label, self.config.label_alt)
 
         self.register_callback("toggle_timer", self._toggle_timer)
         self.register_callback("reset_timer", self._reset_timer)
         self.register_callback("toggle_label", self._toggle_label)
         self.register_callback("toggle_menu", self._toggle_menu)
 
-        self.callback_left = callbacks["on_left"]
-        self.callback_right = callbacks["on_right"]
-        self.callback_middle = callbacks["on_middle"]
+        self.callback_left = self.config.callbacks.on_left
+        self.callback_right = self.config.callbacks.on_right
+        self.callback_middle = self.config.callbacks.on_middle
 
         # Start shared timer if not already running
         if PomodoroWidget._shared_timer is None:
@@ -157,10 +107,12 @@ class PomodoroWidget(BaseWidget):
         try:
             if hasattr(self, "_dialog") and self._dialog is not None and self._dialog.isVisible():
                 if self._is_break:
-                    max_value = self._long_break_duration if self._is_long_break else self._break_duration
+                    max_value = (
+                        self.config.long_break_duration * 60 if self._is_long_break else self.config.break_duration * 60
+                    )
                     current_value = max_value - self._remaining_time
                 else:
-                    max_value = self._work_duration
+                    max_value = self.config.work_duration * 60
                     current_value = max_value - self._remaining_time
 
                 if hasattr(self, "_progress_gauge"):
@@ -171,14 +123,12 @@ class PomodoroWidget(BaseWidget):
                     self._progress_gauge.setStatusText(f"{status_text}\n{self._format_time(self._remaining_time)}")
                     self._session_label.setText(
                         f"Session: {self._session_count + 1}"
-                        + (f"/{self._session_target}" if self._session_target > 0 else "")
+                        + (f"/{self.config.session_target}" if self.config.session_target > 0 else "")
                     )
         except RuntimeError:
             pass
 
     def _toggle_label(self):
-        if self._animation["enabled"]:
-            AnimationManager.animate(self, self._animation["type"], self._animation["duration"])
         self._show_alt_label = not self._show_alt_label
         for widget in self._widgets:
             widget.setVisible(not self._show_alt_label)
@@ -188,7 +138,7 @@ class PomodoroWidget(BaseWidget):
 
     def _update_label(self):
         active_widgets = self._widgets_alt if self._show_alt_label else self._widgets
-        active_label_content = self._label_alt_content if self._show_alt_label else self._label_content
+        active_label_content = self.config.label_alt if self._show_alt_label else self.config.label
         label_parts = re.split("(<span.*?>.*?</span>)", active_label_content)
         label_parts = [part for part in label_parts if part]
         widget_index = 0
@@ -197,25 +147,33 @@ class PomodoroWidget(BaseWidget):
         status = "Paused" if self._is_paused else "Break" if self._is_break else "Work"
         class_name = "paused" if self._is_paused else "break" if self._is_break else "work"
 
+        total_work_elapsed = self._session_count * self.config.work_duration * 60
+        if not self._is_break:
+            # Add current work session progress
+            total_work_elapsed += (self.config.work_duration * 60) - self._remaining_time
+
         label_options = {
             "{remaining}": remaining_str,
+            "{elapsed}": self._format_time(total_work_elapsed),
             "{status}": status,
             "{session}": str(self._session_count + 1),
-            "{total_sessions}": str(self._session_target) if self._session_target > 0 else "∞",
+            "{total_sessions}": str(self.config.session_target) if self.config.session_target > 0 else "∞",
             "{icon}": self._get_current_icon(),
         }
 
-        if self._progress_bar["enabled"] and self.progress_widget:
+        if self.config.progress_bar.enabled and self.progress_widget:
             if self._widget_container_layout.indexOf(self.progress_widget) == -1:
                 self._widget_container_layout.insertWidget(
-                    0 if self._progress_bar["position"] == "left" else self._widget_container_layout.count(),
+                    0 if self.config.progress_bar.position == "left" else self._widget_container_layout.count(),
                     self.progress_widget,
                 )
 
             if self._is_break:
-                max_value = self._long_break_duration if self._is_long_break else self._break_duration
+                max_value = (
+                    self.config.long_break_duration * 60 if self._is_long_break else self.config.break_duration * 60
+                )
             else:
-                max_value = self._work_duration
+                max_value = self.config.work_duration * 60
 
             elapsed = max_value - self._remaining_time
             percent = (elapsed / max_value) * 100 if max_value > 0 else 0
@@ -232,23 +190,23 @@ class PomodoroWidget(BaseWidget):
                         active_widgets[widget_index].setText(formatted_text)
                         base_class = active_widgets[widget_index].property("class").split()[0]
                         active_widgets[widget_index].setProperty("class", f"{base_class} {class_name}")
-                        active_widgets[widget_index].setStyleSheet("")
+                        refresh_widget_style(active_widgets[widget_index])
                 else:
                     if widget_index < len(active_widgets) and isinstance(active_widgets[widget_index], QLabel):
                         alt_class = "alt" if self._show_alt_label else ""
                         active_widgets[widget_index].setText(formatted_text)
                         base_class = "label"
                         active_widgets[widget_index].setProperty("class", f"{base_class} {alt_class} {class_name}")
-                        active_widgets[widget_index].setStyleSheet("")
+                        refresh_widget_style(active_widgets[widget_index])
                 widget_index += 1
 
-    def _get_current_icon(self):
+    def _get_current_icon(self) -> str:
         if self._is_paused:
-            return self._icons["paused"]
+            return self.config.icons.paused
         elif self._is_break:
-            return self._icons["break"]
+            return self.config.icons.break_
         else:
-            return self._icons["work"]
+            return self.config.icons.work
 
     def _toggle_timer(self):
         if PomodoroWidget._shared_state["is_running"]:
@@ -266,8 +224,7 @@ class PomodoroWidget(BaseWidget):
                 if hasattr(inst, "_dialog") and inst._dialog is not None and inst._dialog.isVisible():
                     inst._toggle_button.setText("Pause")
                     inst._toggle_button.setProperty("class", "button pause")
-                    inst._toggle_button.style().unpolish(inst._toggle_button)
-                    inst._toggle_button.style().polish(inst._toggle_button)
+                    refresh_widget_style(inst._toggle_button)
         except RuntimeError:
             pass
 
@@ -281,8 +238,7 @@ class PomodoroWidget(BaseWidget):
                 if hasattr(inst, "_dialog") and inst._dialog is not None and inst._dialog.isVisible():
                     inst._toggle_button.setText("Start")
                     inst._toggle_button.setProperty("class", "button start")
-                    inst._toggle_button.style().unpolish(inst._toggle_button)
-                    inst._toggle_button.style().polish(inst._toggle_button)
+                    refresh_widget_style(inst._toggle_button)
                     inst._progress_gauge.setStatusText(f"Paused\n{inst._format_time(inst._remaining_time)}")
         except RuntimeError:
             pass
@@ -293,44 +249,43 @@ class PomodoroWidget(BaseWidget):
         s["is_paused"] = False
         s["is_break"] = False
         s["is_long_break"] = False
-        s["remaining_time"] = self._work_duration
+        s["remaining_time"] = self.config.work_duration * 60
         s["elapsed_time"] = 0
         PomodoroWidget._update_all_instances()
         try:
             for inst in PomodoroWidget._instances:
                 if hasattr(inst, "_dialog") and inst._dialog is not None and inst._dialog.isVisible():
                     inst._progress_gauge.setBreakMode(False)
-                    inst._progress_gauge.setMaximum(self._work_duration)
+                    inst._progress_gauge.setMaximum(self.config.work_duration * 60)
                     inst._progress_gauge.setValue(0, skip_animation=True)
-                    inst._progress_gauge.setStatusText(f"Work\n{inst._format_time(self._work_duration)}")
+                    inst._progress_gauge.setStatusText(f"Work\n{inst._format_time(self.config.work_duration * 60)}")
 
                     inst._toggle_button.setText("Start")
                     inst._toggle_button.setProperty("class", "button start")
-                    inst._toggle_button.style().unpolish(inst._toggle_button)
-                    inst._toggle_button.style().polish(inst._toggle_button)
+                    refresh_widget_style(inst._toggle_button)
         except RuntimeError:
             pass
 
-    def _timer_completed(self, notification=True):
+    def _timer_completed(self, notification: bool = True):
         s = PomodoroWidget._shared_state
         s["is_running"] = False  # Always stop timer on phase change
 
         # Only the first instance shows notification
         is_primary = PomodoroWidget._instances and PomodoroWidget._instances[0] is self
 
-        if self._sound_notification and notification and is_primary:
+        if self.config.sound_notification and notification and is_primary:
             self._play_notification_sound()
 
-        if self._show_notification and notification and is_primary:
+        if self.config.show_notification and notification and is_primary:
             self._show_desktop_notification()
 
         if s["is_break"]:
             # Break completed, start work session
             s["is_break"] = False
             s["is_long_break"] = False
-            s["remaining_time"] = self._work_duration
+            s["remaining_time"] = self.config.work_duration * 60
 
-            if self._hide_on_break:
+            if self.config.hide_on_break:
                 for inst in PomodoroWidget._instances:
                     inst.setVisible(True)
 
@@ -340,25 +295,25 @@ class PomodoroWidget(BaseWidget):
                 for inst in PomodoroWidget._instances:
                     if hasattr(inst, "_dialog") and inst._dialog is not None and inst._dialog.isVisible():
                         inst._progress_gauge.setBreakMode(False)
-                        inst._progress_gauge.setMaximum(self._work_duration)
+                        inst._progress_gauge.setMaximum(self.config.work_duration * 60)
                         inst._progress_gauge.setValue(0, skip_animation=True)
-                        inst._progress_gauge.setStatusText(f"Work\n{inst._format_time(self._work_duration)}")
+                        inst._progress_gauge.setStatusText(f"Work\n{inst._format_time(self.config.work_duration * 60)}")
             except RuntimeError:
                 pass
 
             # Only auto-start work if enabled
-            if self._auto_start_work:
+            if self.config.auto_start_work:
                 self._start_timer()
         else:
             # Work completed, increment session count
             s["session_count"] += 1
 
-            if s["session_count"] > 0 and s["session_count"] % self._long_break_interval == 0:
+            if s["session_count"] > 0 and s["session_count"] % self.config.long_break_interval == 0:
                 s["is_long_break"] = True
-                s["remaining_time"] = self._long_break_duration
+                s["remaining_time"] = self.config.long_break_duration * 60
             else:
                 s["is_long_break"] = False
-                s["remaining_time"] = self._break_duration
+                s["remaining_time"] = self.config.break_duration * 60
 
             s["is_break"] = True
             PomodoroWidget._update_all_instances()
@@ -366,7 +321,11 @@ class PomodoroWidget(BaseWidget):
             try:
                 for inst in PomodoroWidget._instances:
                     if hasattr(inst, "_dialog") and inst._dialog is not None and inst._dialog.isVisible():
-                        max_value = self._long_break_duration if s["is_long_break"] else self._break_duration
+                        max_value = (
+                            self.config.long_break_duration * 60
+                            if s["is_long_break"]
+                            else self.config.break_duration * 60
+                        )
                         inst._progress_gauge.setBreakMode(True)
                         inst._progress_gauge.setMaximum(max_value)
                         inst._progress_gauge.setValue(0, skip_animation=True)
@@ -374,12 +333,12 @@ class PomodoroWidget(BaseWidget):
             except RuntimeError:
                 pass
 
-            if self._hide_on_break:
+            if self.config.hide_on_break:
                 for inst in PomodoroWidget._instances:
                     inst.setVisible(False)
 
             # Only auto-start break if enabled
-            if self._auto_start_breaks:
+            if self.config.auto_start_breaks:
                 self._start_timer()
 
     def _play_notification_sound(self):
@@ -389,7 +348,7 @@ class PomodoroWidget(BaseWidget):
             sound = os.path.join(SCRIPT_PATH, "assets", "sound", "notification01.wav")
             winsound.PlaySound(sound, winsound.SND_FILENAME | winsound.SND_ASYNC)
         except Exception as e:
-            logging.error(f"Failed to play notification sound: {e}")
+            logging.error("Failed to play notification sound: %s", e)
 
     def _show_desktop_notification(self):
         try:
@@ -399,7 +358,7 @@ class PomodoroWidget(BaseWidget):
             toaster = ToastNotifier()
             toaster.show(self._icon_path, title, message)
         except Exception as e:
-            logging.warning(f"Failed to show desktop notification: {e}")
+            logging.warning("Failed to show desktop notification: %s", e)
 
     def _toggle_menu(self):
         self.show_menu()
@@ -407,10 +366,10 @@ class PomodoroWidget(BaseWidget):
     def show_menu(self):
         self._dialog = PopupWidget(
             self,
-            self._menu_config["blur"],
-            self._menu_config["round_corners"],
-            self._menu_config["round_corners_type"],
-            self._menu_config["border_color"],
+            self.config.menu.blur,
+            self.config.menu.round_corners,
+            self.config.menu.round_corners_type,
+            self.config.menu.border_color,
         )
 
         self._dialog.setProperty("class", "pomodoro-menu")
@@ -435,14 +394,14 @@ class PomodoroWidget(BaseWidget):
         layout.addWidget(header_widget)
 
         if self._is_break:
-            max_value = self._long_break_duration if self._is_long_break else self._break_duration
+            max_value = self.config.long_break_duration * 60 if self._is_long_break else self.config.break_duration * 60
             current_value = max_value - self._remaining_time
         else:
-            max_value = self._work_duration
+            max_value = self.config.work_duration * 60
             current_value = max_value - self._remaining_time
 
         # Replace progress bar with circular progress
-        self._progress_gauge = CircularProgressWidget(config=self._menu_config)
+        self._progress_gauge = CircularProgressWidget(config=self.config.menu.model_dump())
         self._progress_gauge.setMaximum(max_value)
         self._progress_gauge.setValue(int(current_value), skip_animation=True)
         self._progress_gauge.setBreakMode(self._is_break)  # Set correct mode
@@ -464,7 +423,8 @@ class PomodoroWidget(BaseWidget):
 
         # Session count
         self._session_label = QLabel(
-            f"Session: {self._session_count + 1}" + (f"/{self._session_target}" if self._session_target > 0 else "")
+            f"Session: {self._session_count + 1}"
+            + (f"/{self.config.session_target}" if self.config.session_target > 0 else "")
         )
         self._session_label.setProperty("class", "session")
         self._session_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -479,21 +439,18 @@ class PomodoroWidget(BaseWidget):
 
         # Start/Pause button
         self._toggle_button = QPushButton("Pause" if self._is_running else "Start")
-        self._toggle_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._toggle_button.setProperty("class", "button " + ("pause" if self._is_running else "start"))
         self._toggle_button.clicked.connect(self._toggle_timer)
         button_layout.addWidget(self._toggle_button)
 
         # Reset button
         reset_button = QPushButton("Reset")
-        reset_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         reset_button.setProperty("class", "button reset")
         reset_button.clicked.connect(self._reset_timer)
         button_layout.addWidget(reset_button)
 
         # Skip button (to next phase)
         skip_button = QPushButton("Skip")
-        skip_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         skip_button.setProperty("class", "button skip")
         skip_button.clicked.connect(self._skip_to_next_phase)
         button_layout.addWidget(skip_button)
@@ -504,10 +461,10 @@ class PomodoroWidget(BaseWidget):
 
         self._dialog.adjustSize()
         self._dialog.setPosition(
-            alignment=self._menu_config["alignment"],
-            direction=self._menu_config["direction"],
-            offset_left=self._menu_config["offset_left"],
-            offset_top=self._menu_config["offset_top"],
+            alignment=self.config.menu.alignment,
+            direction=self.config.menu.direction,
+            offset_left=self.config.menu.offset_left,
+            offset_top=self.config.menu.offset_top,
         )
         self._dialog.show()
 
@@ -530,23 +487,23 @@ class PomodoroWidget(BaseWidget):
             s["is_running"] = False
             s["is_break"] = False
             s["is_long_break"] = False
-            s["remaining_time"] = self._work_duration
+            s["remaining_time"] = self.config.work_duration * 60
             PomodoroWidget._update_all_instances()
-            if self._auto_start_work:
+            if self.config.auto_start_work:
                 self._start_timer()
         else:
             # End work, start break
             s["is_running"] = False
             s["session_count"] += 1
-            if s["session_count"] > 0 and s["session_count"] % self._long_break_interval == 0:
+            if s["session_count"] > 0 and s["session_count"] % self.config.long_break_interval == 0:
                 s["is_long_break"] = True
-                s["remaining_time"] = self._long_break_duration
+                s["remaining_time"] = self.config.long_break_duration * 60
             else:
                 s["is_long_break"] = False
-                s["remaining_time"] = self._break_duration
+                s["remaining_time"] = self.config.break_duration * 60
             s["is_break"] = True
             PomodoroWidget._update_all_instances()
-            if self._auto_start_breaks:
+            if self.config.auto_start_breaks:
                 self._start_timer()
 
 

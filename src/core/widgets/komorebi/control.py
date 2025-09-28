@@ -1,21 +1,19 @@
 import logging
 import re
 import subprocess
-from typing import Optional
 
 from PyQt6.QtCore import QEvent, Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from core.event_enums import KomorebiEvent
-from core.event_service import EventService
-from core.utils.utilities import PopupWidget, add_shadow, build_widget_label
-from core.utils.widgets.animation_manager import AnimationManager
-from core.utils.widgets.komorebi.client import KomorebiClient
-from core.validation.widgets.komorebi.control import VALIDATION_SCHEMA
+from core.events.komorebi import KomorebiEvent
+from core.events.service import EventService
+from core.utils.utilities import PopupWidget, refresh_widget_style
+from core.validation.widgets.komorebi.control import KomorebiControlWidgetConfig
 from core.widgets.base import BaseWidget
+from core.widgets.services.komorebi.client import KomorebiClient
 
 try:
-    from core.utils.widgets.komorebi.event_listener import KomorebiEventListener
+    from core.widgets.services.komorebi.event_listener import KomorebiEventListener
 except ImportError:
     KomorebiEventListener = None
     logging.warning("Failed to load Komorebi Event Listener")
@@ -32,38 +30,16 @@ class ExtPopupWidget(PopupWidget):
 
 
 class KomorebiControlWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
+    validation_schema = KomorebiControlWidgetConfig
 
     k_signal_connect = pyqtSignal(dict)
     k_signal_disconnect = pyqtSignal()
     event_listener = KomorebiEventListener
 
-    def __init__(
-        self,
-        label: str,
-        icons: dict[str, str],
-        run_ahk: bool,
-        run_whkd: bool,
-        show_version: bool,
-        komorebi_menu: dict[str, str],
-        container_padding: dict[str, int],
-        animation: dict[str, str],
-        callbacks: dict[str, str],
-        label_shadow: dict = None,
-        container_shadow: dict = None,
-    ):
+    def __init__(self, config: KomorebiControlWidgetConfig):
         super().__init__(class_name="komorebi-control-widget")
+        self.config = config
 
-        self._label_content = label
-        self._icons = icons
-        self._run_ahk = run_ahk
-        self._run_whkd = run_whkd
-        self._show_version = show_version
-        self._komorebi_menu = komorebi_menu
-        self._animation = animation
-        self._padding = container_padding
-        self._label_shadow = label_shadow
-        self._container_shadow = container_shadow
         self._is_komorebi_connected = False
         self._locked_ui = False
         self._lock_menu = False
@@ -74,26 +50,14 @@ class KomorebiControlWidget(BaseWidget):
         self._komorebic = KomorebiClient()
 
         # Construct container
-        self._widget_container_layout: QHBoxLayout = QHBoxLayout()
-        self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(
-            self._padding["left"], self._padding["top"], self._padding["right"], self._padding["bottom"]
-        )
-        # Initialize container
-        self._widget_container: QWidget = QWidget()
-        self._widget_container.setLayout(self._widget_container_layout)
-        self._widget_container.setProperty("class", "widget-container")
-        add_shadow(self._widget_container, self._container_shadow)
-        # Add the container to the main widget layout
-        self.widget_layout.addWidget(self._widget_container)
-
-        build_widget_label(self, self._label_content, None, self._label_shadow)
+        self._init_container()
+        self.build_widget_label(self.config.label, None)
 
         self.register_callback("toggle_menu", self._toggle_menu)
 
-        self.callback_left = callbacks["on_left"]
-        self.callback_right = callbacks["on_right"]
-        self.callback_middle = callbacks["on_middle"]
+        self.callback_left = self.config.callbacks.on_left
+        self.callback_right = self.config.callbacks.on_right
+        self.callback_middle = self.config.callbacks.on_middle
 
         # Register events
         self._register_signals_and_events()
@@ -105,6 +69,18 @@ class KomorebiControlWidget(BaseWidget):
         # Register for events
         self._event_service.register_event(KomorebiEvent.KomorebiConnect, self.k_signal_connect)
         self._event_service.register_event(KomorebiEvent.KomorebiDisconnect, self.k_signal_disconnect)
+        # Ensure we unregister on destruction to prevent late emits hitting deleted objects
+        try:
+            self.destroyed.connect(self._on_destroyed)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+    def _on_destroyed(self, *args):
+        try:
+            self._event_service.unregister_event(KomorebiEvent.KomorebiConnect, self.k_signal_connect)
+            self._event_service.unregister_event(KomorebiEvent.KomorebiDisconnect, self.k_signal_disconnect)
+        except Exception:
+            pass
 
     def _start_version_check(self):
         """Starts a background thread to retrieve the Komorebi version."""
@@ -122,23 +98,25 @@ class KomorebiControlWidget(BaseWidget):
                 if child.property("class") == "text version":
                     child.setText(self._version_text)
                     break
+        # Also update stored label if we created it on the dialog
+        if hasattr(self, "_version_label") and self.config.show_version:
+            self._version_label.setText(self._version_text if self._version_text else "")
 
     def _toggle_menu(self):
-        if self._animation["enabled"]:
-            AnimationManager.animate(self, self._animation["type"], self._animation["duration"])
         self.show_menu()
 
     def show_menu(self):
+        # If we don't have a version yet, start an async check
         if self._version_text is None:
-            # If we don't have a version yet, start an async check
             self._start_version_check()
 
+        # Build the popup dialog
         self.dialog = ExtPopupWidget(
             self,
-            self._komorebi_menu["blur"],
-            self._komorebi_menu["round_corners"],
-            self._komorebi_menu["round_corners_type"],
-            self._komorebi_menu["border_color"],
+            self.config.komorebi_menu.blur,
+            self.config.komorebi_menu.round_corners,
+            self.config.komorebi_menu.round_corners_type,
+            self.config.komorebi_menu.border_color,
         )
         self.dialog.setProperty("class", "komorebi-control-menu")
 
@@ -152,14 +130,11 @@ class KomorebiControlWidget(BaseWidget):
         buttons_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         # Store buttons as class attributes so we can update them
-        self.start_btn = QLabel(self._icons["start"])
-        self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.start_btn = QLabel(self.config.icons.start)
 
-        self.stop_btn = QLabel(self._icons["stop"])
-        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_btn = QLabel(self.config.icons.stop)
 
-        self.reload_btn = QLabel(self._icons["reload"])
-        self.reload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reload_btn = QLabel(self.config.icons.reload)
 
         # Connect button click events
         self.start_btn.mousePressEvent = lambda e: self._start_komorebi()
@@ -181,26 +156,26 @@ class KomorebiControlWidget(BaseWidget):
         version_layout.setSpacing(0)
         version_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        version_label = QLabel(self._version_text)
-        version_label.setProperty("class", "text version")
-        version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        version_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-
-        version_layout.addWidget(version_label)
+        # Keep the version label as an instance attribute so we can update it later
+        self._version_label = QLabel(self._version_text)
+        self._version_label.setProperty("class", "text version")
+        self._version_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._version_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        version_layout.addWidget(self._version_label)
 
         # Add widgets to main layout vertically
         layout.addWidget(buttons_row)
-        if self._show_version:
+        if self.config.show_version:
             layout.addWidget(version_row)
 
         self.dialog.setLayout(layout)
 
         self.dialog.adjustSize()
         self.dialog.setPosition(
-            alignment=self._komorebi_menu["alignment"],
-            direction=self._komorebi_menu["direction"],
-            offset_left=self._komorebi_menu["offset_left"],
-            offset_top=self._komorebi_menu["offset_top"],
+            alignment=self.config.komorebi_menu.alignment,
+            direction=self.config.komorebi_menu.direction,
+            offset_left=self.config.komorebi_menu.offset_left,
+            offset_top=self.config.komorebi_menu.offset_top,
         )
 
         self.dialog.show()
@@ -216,6 +191,12 @@ class KomorebiControlWidget(BaseWidget):
             self._update_menu_button_states()
         except:
             pass
+
+        if hasattr(self, "_version_label"):
+            try:
+                self._version_label.setText(self._version_text if self._version_text else "")
+            except Exception:
+                pass
 
         self._lock_menu = False
         # If the dialog is visible (and was locked before), force it to regain focus.
@@ -250,7 +231,7 @@ class KomorebiControlWidget(BaseWidget):
         if self._is_komorebi_connected:
             self.start_btn.setProperty("class", "button start")
             self.stop_btn.setProperty("class", "button stop active")
-            self.reload_btn.setProperty("class", "button reload")
+            self.reload_btn.setProperty("class", "button reload active")
         else:
             self.start_btn.setProperty("class", "button start active")
             self.stop_btn.setProperty("class", "button stop")
@@ -258,55 +239,75 @@ class KomorebiControlWidget(BaseWidget):
 
         # Force style refresh on each button
         for btn in (self.start_btn, self.stop_btn, self.reload_btn):
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            refresh_widget_style(btn)
 
     def _run_komorebi_command(self, command: str):
         """Runs a Komorebi command with locked UI and error handling."""
         self._locked_ui = True
         self._update_menu_button_states()
         try:
-            subprocess.Popen(command, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            subprocess.Popen(
+                command,
+                shell=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
         except Exception as e:
             self._locked_ui = False
-            logging.error(f"Error running '{command}': {e}")
+            logging.error("Error running '%s': %s", command, e)
 
-    def _build_komorebi_flags(self) -> str:
+    def _build_komorebi_flags(self, include_config: bool = True) -> str:
         """Build command line flags based on configuration."""
         flags = []
-        if self._run_whkd:
+        if self.config.run_whkd:
             flags.append("--whkd")
-        if self._run_ahk:
+        if self.config.run_ahk:
             flags.append("--ahk")
+        if self.config.run_masir:
+            flags.append("--masir")
+        if include_config and self.config.config_path:
+            flags.append(f"--config={self.config.config_path}")
         return " ".join(flags)
 
     def _start_komorebi(self):
         self._lock_menu = True
         if not self._is_komorebi_connected:
-            flags = self._build_komorebi_flags()
+            flags = self._build_komorebi_flags(include_config=True)
             command = f"{self._komorebic._komorebic_path} start {flags}"
+            # If the menu is open, show a transient starting message
+            if hasattr(self, "_version_label") and getattr(self, "dialog", None) and self.dialog.isVisible():
+                try:
+                    self._version_label.setText("Starting...")
+                except Exception:
+                    pass
             self._run_komorebi_command(command)
 
     def _stop_komorebi(self):
         if self._is_komorebi_connected:
-            flags = self._build_komorebi_flags()
-            command = f"{self._komorebic._komorebic_path} stop {flags}"
+            # Build flags for stop without including the --config option
+            stop_flags = self._build_komorebi_flags(include_config=False)
+            command = f"{self._komorebic._komorebic_path} stop {stop_flags}"
             self._run_komorebi_command(command)
 
     def _reload_komorebi(self):
         self._lock_menu = True
         if self._is_komorebi_connected:
             self._is_reloading = True
-            flags = self._build_komorebi_flags()
-            command = (
-                f"{self._komorebic._komorebic_path} stop {flags} && {self._komorebic._komorebic_path} start {flags}"
-            )
+            stop_flags = self._build_komorebi_flags(include_config=False)
+            start_flags = self._build_komorebi_flags(include_config=True)
+            command = f"{self._komorebic._komorebic_path} stop {stop_flags} && {self._komorebic._komorebic_path} start {start_flags}"
+            if hasattr(self, "_version_label") and getattr(self, "dialog", None) and self.dialog.isVisible():
+                try:
+                    self._version_label.setText("Reloading...")
+                except Exception:
+                    pass
             try:
                 self._run_komorebi_command(command)
             except Exception as e:
                 self._is_reloading = False
                 self._locked_ui = False
-                logging.error(f"Error reloading Komorebi: {e}")
+                logging.error("Error reloading Komorebi: %s", e)
 
 
 class VersionCheckThread(QThread):
@@ -320,7 +321,7 @@ class VersionCheckThread(QThread):
         version = self.get_version()
         self.version_result.emit(version if version else None)
 
-    def get_version(self) -> Optional[str]:
+    def get_version(self) -> str | None:
         """Returns the Komorebi version or None if unavailable."""
         try:
             output = subprocess.check_output(

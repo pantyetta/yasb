@@ -1,67 +1,72 @@
+import ctypes
 import datetime
+import os
 
-import psutil
-from PyQt6 import QtCore, QtGui
-from PyQt6.QtCore import QPropertyAnimation, Qt, pyqtSignal
-from PyQt6.QtGui import QCursor
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOption, QVBoxLayout, QWidget
+from PyQt6 import QtCore
+from PyQt6.QtCore import QPropertyAnimation, Qt
+from PyQt6.QtGui import QPainter, QPainterPath, QPixmap
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QStyle,
+    QStyleOption,
+    QVBoxLayout,
+)
 
-from core.config import get_stylesheet
-from core.event_service import EventService
-from core.utils.utilities import add_shadow, is_windows_10
-from core.utils.widgets.power_menu.power_commands import PowerOperations
-from core.utils.win32.blurWindow import Blur
-from core.utils.win32.utilities import get_foreground_hwnd, set_foreground_hwnd
-from core.validation.widgets.yasb.power_menu import VALIDATION_SCHEMA
+from core.utils.utilities import PopupWidget, refresh_widget_style
+from core.utils.win32.backdrop import enable_blur
+from core.utils.win32.window_actions import force_foreground_focus
+from core.validation.widgets.yasb.power_menu import PowerMenuConfig
 from core.widgets.base import BaseWidget
+from core.widgets.services.power_menu.power_commands import PowerOperations
+from core.widgets.services.power_menu.user_info import (
+    get_account_type,
+    get_user_avatar_path,
+    get_user_email,
+    get_windows_username,
+)
 
 
-class BaseStyledWidget(QWidget):
-    def apply_stylesheet(self):
-        stylesheet = get_stylesheet()
-        self.setStyleSheet(stylesheet)
-
-
-class ClickableLabel(QLabel):
-    clicked = pyqtSignal()
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
-
-
-class AnimatedWidget(QWidget):
-    def __init__(self, animation_duration, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+class AnimatedWidget(QFrame):
+    def __init__(self, animation_duration, parent=None):
+        super().__init__(parent)
         self.animation_duration = animation_duration
         self.animation = QPropertyAnimation(self, b"windowOpacity")
+        self.animation.finished.connect(self._on_animation_finished)
+        self._closing = False
 
     def fade_in(self):
+        self._closing = False
+        self.animation.stop()
         self.animation.setDuration(self.animation_duration)
         self.animation.setStartValue(0)
         self.animation.setEndValue(1)
         self.animation.start()
 
     def fade_out(self):
+        self._closing = True
+        self.animation.stop()
         self.animation.setDuration(self.animation_duration)
         self.animation.setStartValue(1)
         self.animation.setEndValue(0)
-        self.animation.finished.connect(self.on_fade_out_finished)
         self.animation.start()
 
-    def on_fade_out_finished(self):
-        self.hide()
+    def _on_animation_finished(self):
+        if self._closing:
+            self._closing = False
+            self.hide()
 
 
-class OverlayWidget(BaseStyledWidget, AnimatedWidget):
-    def __init__(self, animation_duration, uptime):
-        super().__init__(animation_duration)
+class OverlayWidget(AnimatedWidget):
+    def __init__(self, parent, animation_duration, uptime):
+        super().__init__(animation_duration, parent)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setProperty("class", "power-menu-overlay")
+
         if uptime:
             self.boot_time()
 
@@ -69,236 +74,379 @@ class OverlayWidget(BaseStyledWidget, AnimatedWidget):
         self.setGeometry(screen_geometry)
 
     def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
-        # Disable clicks behind overlay
-        overlay_color = QtGui.QColor(0, 0, 0, 50)
-        painter.fillRect(self.rect(), overlay_color)
+        opt = QStyleOption()
+        opt.initFrom(self)
+        painter = QPainter(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, painter, self)
 
     def boot_time(self):
-        self.label_boot = QLabel(self)
-        self.label_boot.setProperty("class", "uptime")
-        self.label_boot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # Set initial uptime display
-        self.update_uptime_display()
-        layout = QVBoxLayout()
-        layout.addStretch()
-        layout.addWidget(self.label_boot)
-        self.setLayout(layout)
-        # Apply the stylesheet here
-        self.apply_stylesheet()
-        # Start timer for live updates
-        self.timer = QtCore.QTimer(self)
-        self.timer.timeout.connect(self.update_uptime_display)
-        self.timer.start(500)
-
-    def update_uptime_display(self):
-        boot_time = datetime.datetime.fromtimestamp(psutil.boot_time())
-        uptime = datetime.datetime.now() - boot_time
-        days = uptime.days
-        hours, remainder = divmod(uptime.seconds, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        uptime_parts = []
+        uptime_seconds = int(ctypes.windll.kernel32.GetTickCount64() / 1000)
+        delta = datetime.timedelta(seconds=uptime_seconds)
+        days, hours = delta.days, delta.seconds // 3600
+        minutes = (delta.seconds % 3600) // 60
+        parts = []
         if days > 0:
-            uptime_parts.append(f"{days} day{'s' if days > 1 else ''}")
+            parts.append(f"{days} day{'s' if days > 1 else ''}")
         if hours > 0:
-            uptime_parts.append(f"{hours} hour{'s' if hours > 1 else ''}")
+            parts.append(f"{hours} hour{'s' if hours > 1 else ''}")
         if minutes > 0:
-            uptime_parts.append(f"{minutes} minute{'s' if minutes > 1 else ''}")
-        if seconds > 0:
-            uptime_parts.append(f"{seconds} second{'s' if seconds > 1 else ''}")
-        formatted_uptime = " ".join(uptime_parts)
-        self.label_boot.setText(f"Uptime {formatted_uptime}")
+            parts.append(f"{minutes} min")
+
+        label = QLabel(f"Uptime {' '.join(parts)}", self)
+        label.setProperty("class", "uptime")
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(0)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addStretch()
+        layout.addWidget(label)
 
 
 class PowerMenuWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
-    handle_widget_cli = pyqtSignal(str, str)
+    validation_schema = PowerMenuConfig
 
-    def __init__(
-        self,
-        label: str,
-        uptime: bool,
-        blur: bool,
-        blur_background: bool,
-        animation_duration: int,
-        button_row: int,
-        container_padding: dict[str, int],
-        buttons: dict[str, list[str]],
-        label_shadow: dict = None,
-        container_shadow: dict = None,
-    ):
+    def __init__(self, config: PowerMenuConfig):
         super().__init__(0, class_name="power-menu-widget")
+        self.config = config
 
-        self.buttons = buttons
-        self.blur = blur
-        self.uptime = uptime
-        self.blur_background = blur_background
-        self.animation_duration = animation_duration
-        self.button_row = button_row
-        self._padding = container_padding
-        self._label_shadow = label_shadow
-        self._container_shadow = container_shadow
+        # Construct container and label
+        self._init_container()
+        self.build_widget_label(self.config.label, None)
 
-        self._button = ClickableLabel(label)
-        self._button.setProperty("class", "label power-button")
-        self._button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self._button.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        add_shadow(self._button, self._label_shadow)
-        # Construct container
-        self._widget_container_layout: QHBoxLayout = QHBoxLayout()
-        self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(
-            self._padding["left"], self._padding["top"], self._padding["right"], self._padding["bottom"]
-        )
-        # Initialize container
+        self.register_callback("toggle_power_menu", self._show_main_window)
 
-        self._widget_container: QWidget = QWidget()
-        self._widget_container.setLayout(self._widget_container_layout)
-        self._widget_container.setProperty("class", "widget-container")
-        add_shadow(self._widget_container, self._container_shadow)
-        # Add the container to the main widget layout
-        self.widget_layout.addWidget(self._widget_container)
-        self._widget_container_layout.addWidget(self._button)
+        self.callback_left = self.config.callbacks.on_left
+        self.callback_right = self.config.callbacks.on_right
+        self.callback_middle = self.config.callbacks.on_middle
 
-        self._button.clicked.connect(self.show_main_window)
         self.main_window = None
+        self._popup = None
 
-        self._popup_from_cli = False
-        self._previous_hwnd = None
+    def _cleanup_main_window(self):
+        if self.main_window:
+            self.main_window.overlay.deleteLater()
+            self.main_window.deleteLater()
+            self.main_window = None
 
-        self._event_service = EventService()
-        self.handle_widget_cli.connect(self._handle_widget_cli)
-        self._event_service.register_event("handle_widget_cli", self.handle_widget_cli)
-
-    def _handle_widget_cli(self, widget: str, screen: str):
-        """Handle widget CLI commands"""
-        if widget == "powermenu":
-            current_screen = self.window().screen() if self.window() else None
-            current_screen_name = current_screen.name() if current_screen else None
-            if not screen or (current_screen_name and screen.lower() == current_screen_name.lower()):
-                self._popup_from_cli = True
-                self.show_main_window()
-
-    def show_main_window(self):
+    def _show_main_window(self):
+        if self.config.menu_style == "popup":
+            self._show_popup_menu()
+            return
         if self.main_window and self.main_window.isVisible():
             self.main_window.fade_out()
             self.main_window.overlay.fade_out()
-            if self._previous_hwnd:
-                set_foreground_hwnd(self._previous_hwnd)
-                self._previous_hwnd = None
         else:
-            if getattr(self, "_popup_from_cli", False):
-                self._previous_hwnd = get_foreground_hwnd()
-                self._popup_from_cli = False
+            self._cleanup_main_window()
             self.main_window = MainWindow(
-                self._button,
-                self.uptime,
-                self.blur,
-                self.blur_background,
-                self.animation_duration,
-                self.button_row,
-                self.buttons,
+                self,
+                self.config.uptime,
+                self.config.blur,
+                self.config.blur_background,
+                self.config.animation_duration,
+                self.config.button_row,
+                self.config.buttons.model_dump(exclude_none=True),
+                self.config.show_user,
+                self.config.profile_image_size,
             )
             self.main_window.overlay.fade_in()
             self.main_window.overlay.show()
             self.main_window.show()
-            self.main_window.activateWindow()
-            self.main_window.setFocus()
+            force_foreground_focus(int(self.main_window.winId()))
+
+    def _show_popup_menu(self):
+        popup_cfg = self.config.popup
+        self._popup = PopupWidget(
+            self,
+            popup_cfg.blur,
+            popup_cfg.round_corners,
+            popup_cfg.round_corners_type,
+            popup_cfg.border_color,
+        )
+        self._popup.setProperty("class", "power-menu-compact")
+
+        main_layout = QVBoxLayout(self._popup)
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+
+        if self.config.show_user:
+            profile_frame = QFrame()
+            profile_frame.setProperty("class", "profile-info")
+            profile_layout = QVBoxLayout(profile_frame)
+            profile_layout.setSpacing(0)
+            profile_layout.setContentsMargins(0, 0, 0, 0)
+
+            avatar_label = QLabel()
+            avatar_label.setProperty("class", "profile-avatar")
+            avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            avatar_size = self.config.profile_image_size
+            avatar_label.setFixedSize(avatar_size, avatar_size)
+            avatar_path = get_user_avatar_path()
+            if avatar_path:
+                pixmap = QPixmap(avatar_path)
+                if not pixmap.isNull():
+                    size = avatar_size
+                    pixmap = pixmap.scaled(
+                        size,
+                        size,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    if pixmap.width() > size or pixmap.height() > size:
+                        pixmap = pixmap.copy((pixmap.width() - size) // 2, (pixmap.height() - size) // 2, size, size)
+                    rounded = QPixmap(size, size)
+                    rounded.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(rounded)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    path = QPainterPath()
+                    path.addEllipse(0, 0, size, size)
+                    painter.setClipPath(path)
+                    painter.drawPixmap(0, 0, pixmap)
+                    painter.end()
+                    avatar_label.setPixmap(rounded)
+            profile_layout.addWidget(avatar_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            username_label = QLabel(get_windows_username())
+            username_label.setProperty("class", "profile-username")
+            username_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            profile_layout.addWidget(username_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            account_type_label = QLabel(get_account_type())
+            account_type_label.setProperty("class", "profile-account-type")
+            account_type_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            profile_layout.addWidget(account_type_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            user_email = get_user_email()
+            if user_email:
+                email_label = QLabel(user_email)
+                email_label.setProperty("class", "profile-email")
+                email_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                profile_layout.addWidget(email_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            manage_btn = QPushButton("Manage accounts")
+            manage_btn.setProperty("class", "manage-accounts")
+            manage_btn.clicked.connect(lambda: (self._popup.hide(), os.startfile("ms-settings:accounts")))
+            profile_layout.addWidget(manage_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            main_layout.addWidget(profile_frame)
+
+        buttons_frame = QFrame()
+        buttons_frame.setProperty("class", "buttons")
+        buttons_layout = QVBoxLayout(buttons_frame)
+        buttons_layout.setSpacing(0)
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+
+        power_operations = PowerOperations(self._popup)
+        buttons = self.config.buttons.model_dump(exclude_none=True)
+        for button_name, button_info in buttons.items():
+            if button_name == "cancel":
+                continue
+            icon_text, label_text = button_info
+            action = getattr(power_operations, button_name, None)
+            if action is None:
+                continue
+
+            btn_frame = QFrame()
+            btn_frame.setProperty("class", f"button {button_name.replace('_', '-')}")
+            btn_layout = QHBoxLayout(btn_frame)
+            btn_layout.setSpacing(0)
+            btn_layout.setContentsMargins(0, 0, 0, 0)
+
+            if icon_text:
+                icon_label = QLabel(icon_text)
+                icon_label.setProperty("class", "icon")
+                icon_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                icon_label.setTextFormat(Qt.TextFormat.RichText)
+                btn_layout.addWidget(icon_label)
+
+            text_label = QLabel(label_text)
+            text_label.setProperty("class", "label")
+            text_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            btn_layout.addWidget(text_label)
+            btn_layout.addStretch()
+
+            btn_frame._action = action
+            btn_frame.mousePressEvent = lambda _, a=action: a()
+            btn_frame.installEventFilter(self)
+            buttons_layout.addWidget(btn_frame)
+
+        main_layout.addWidget(buttons_frame)
+
+        self._popup.adjustSize()
+        self._popup.setPosition(
+            alignment=popup_cfg.alignment,
+            direction=popup_cfg.direction,
+            offset_left=popup_cfg.offset_left,
+            offset_top=popup_cfg.offset_top,
+        )
+        self._popup.show()
+
+    def eventFilter(self, source, event):
+        if isinstance(source, QFrame) and hasattr(source, "_action"):
+            if event.type() == QtCore.QEvent.Type.Enter:
+                base = source.property("class")
+                if "hover" not in base:
+                    source.setProperty("class", f"{base} hover")
+                    refresh_widget_style(source)
+                    for child in source.findChildren(QLabel):
+                        child_base = child.property("class")
+                        if "hover" not in child_base:
+                            child.setProperty("class", f"{child_base} hover")
+                        refresh_widget_style(child)
+            elif event.type() == QtCore.QEvent.Type.Leave:
+                base = source.property("class")
+                source.setProperty("class", base.replace(" hover", ""))
+                refresh_widget_style(source)
+                for child in source.findChildren(QLabel):
+                    child_base = child.property("class")
+                    child.setProperty("class", child_base.replace(" hover", ""))
+                    refresh_widget_style(child)
+        return super().eventFilter(source, event)
 
 
-class MainWindow(BaseStyledWidget, AnimatedWidget):
-    def __init__(self, parent_button, uptime, blur, blur_background, animation_duration, button_row, buttons):
-        super(MainWindow, self).__init__(animation_duration)
+class MainWindow(AnimatedWidget):
+    def __init__(
+        self,
+        parent,
+        uptime,
+        blur,
+        blur_background,
+        animation_duration,
+        button_row,
+        buttons,
+        show_user,
+        profile_size,
+    ):
+        super().__init__(animation_duration, parent)
 
-        self.overlay = OverlayWidget(animation_duration, uptime)
-        self.parent_button = parent_button
-        self.button_row = button_row  # Store button_row as instance attribute
-
-        # Add focus policy to allow keyboard focus
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        # Initialize variables to track focused button
+        self.overlay = OverlayWidget(parent, animation_duration, uptime)
+        self.button_row = button_row
         self.buttons_list = []
         self.current_focus_index = -1
 
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setProperty("class", "power-menu-popup")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
 
-        self.buttons_info = []
-        for button_name, button_info in buttons.items():
-            action_method_name = f"{button_name}_action"
-            if hasattr(self, action_method_name):
-                action_method = getattr(self, action_method_name)
-            else:
-                action_method = self.cancel_action  # Fallback to a cancel action
-            icon, text = button_info
-            self.buttons_info.append((icon, text, action_method, button_name))
-
-        main_layout = QVBoxLayout()
-        button_layout1 = QHBoxLayout()
-        button_layout2 = QHBoxLayout()
-        button_layout3 = QHBoxLayout()
-        button_layout4 = QHBoxLayout()
-
         self.power_operations = PowerOperations(self, self.overlay)
 
-        for i, (icon, label, action, class_name) in enumerate(self.buttons_info):
-            button = QPushButton(self)
-            button.setProperty("class", f"button {class_name}")
-            button_layout = QVBoxLayout(button)
+        main_layout = QVBoxLayout()
+        main_layout.setSpacing(0)
+        main_layout.setContentsMargins(0, 0, 0, 0)
 
-            # Store buttons in a list for navigation
+        if show_user:
+            profile_frame = QFrame(self)
+            profile_frame.setProperty("class", "profile-info")
+            profile_layout = QVBoxLayout(profile_frame)
+            profile_layout.setSpacing(0)
+            profile_layout.setContentsMargins(0, 0, 0, 0)
+
+            avatar_label = QLabel(self)
+            avatar_label.setProperty("class", "profile-avatar")
+            avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            avatar_label.setFixedSize(profile_size, profile_size)
+            avatar_path = get_user_avatar_path()
+            if avatar_path:
+                pixmap = QPixmap(avatar_path)
+                if not pixmap.isNull():
+                    size = profile_size
+                    pixmap = pixmap.scaled(
+                        size,
+                        size,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                    if pixmap.width() > size or pixmap.height() > size:
+                        pixmap = pixmap.copy((pixmap.width() - size) // 2, (pixmap.height() - size) // 2, size, size)
+                    rounded = QPixmap(size, size)
+                    rounded.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(rounded)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    path = QPainterPath()
+                    path.addEllipse(0, 0, size, size)
+                    painter.setClipPath(path)
+                    painter.drawPixmap(0, 0, pixmap)
+                    painter.end()
+                    avatar_label.setPixmap(rounded)
+            profile_layout.addWidget(avatar_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            username_label = QLabel(get_windows_username(), self)
+            username_label.setProperty("class", "profile-username")
+            username_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            profile_layout.addWidget(username_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            account_type_label = QLabel(get_account_type(), self)
+            account_type_label.setProperty("class", "profile-account-type")
+            account_type_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            profile_layout.addWidget(account_type_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            user_email = get_user_email()
+            if user_email:
+                email_label = QLabel(user_email, self)
+                email_label.setProperty("class", "profile-email")
+                email_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                profile_layout.addWidget(email_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            main_layout.addWidget(profile_frame)
+
+        buttons_frame = QFrame(self)
+        buttons_frame.setProperty("class", "buttons")
+        buttons_layout = QVBoxLayout(buttons_frame)
+        buttons_layout.setSpacing(0)
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+
+        row_layouts = []
+        for i, (button_name, button_info) in enumerate(buttons.items()):
+            icon, label = button_info
+            action = getattr(self.power_operations, button_name, self.power_operations.cancel)
+
+            if i % button_row == 0:
+                row = QHBoxLayout()
+                row.setSpacing(0)
+                row.setContentsMargins(0, 0, 0, 0)
+                row_layouts.append(row)
+                buttons_layout.addLayout(row)
+
+            button = QPushButton(self)
+            button.setProperty("class", f"button {button_name.replace('_', '-')}")
+            btn_layout = QVBoxLayout(button)
+            btn_layout.setSpacing(0)
+            btn_layout.setContentsMargins(0, 0, 0, 0)
+            btn_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.buttons_list.append(button)
 
-            # Only add icon label if icon is not empty or None
             if icon:
-                icon_label = QLabel(f"{icon}", self)
+                icon_label = QLabel(icon, button)
                 icon_label.setProperty("class", "icon")
                 icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 icon_label.setTextFormat(Qt.TextFormat.RichText)
-                button_layout.addWidget(icon_label)
+                btn_layout.addWidget(icon_label)
 
-            text_label = QLabel(label, self)
+            text_label = QLabel(label, button)
             text_label.setProperty("class", "label")
             text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            button_layout.addWidget(text_label)
+            btn_layout.addWidget(text_label)
 
-            if i < button_row:
-                button_layout1.addWidget(button)
-            elif i < (button_row * 2):
-                button_layout2.addWidget(button)
-            elif i < (button_row * 3):
-                button_layout3.addWidget(button)
-            else:
-                button_layout4.addWidget(button)
-
+            row_layouts[-1].addWidget(button)
             button.clicked.connect(action)
             button.installEventFilter(self)
 
-        main_layout.addLayout(button_layout1)
-        main_layout.addLayout(button_layout2)
-        main_layout.addLayout(button_layout3)
-        main_layout.addLayout(button_layout4)
+        main_layout.addWidget(buttons_frame)
         self.setLayout(main_layout)
-        self.apply_stylesheet()
         self.adjustSize()
         self.center_on_screen()
 
         if blur:
-            Blur(
+            enable_blur(
                 self.winId(),
-                Acrylic=True if is_windows_10() else False,
                 DarkMode=False,
-                RoundCorners=False,
+                RoundCorners=True,
                 BorderColor="None",
             )
         if blur_background:
-            Blur(
+            enable_blur(
                 self.overlay.winId(),
-                Acrylic=True if is_windows_10() else False,
                 DarkMode=False,
                 RoundCorners=False,
                 BorderColor="None",
@@ -307,7 +455,7 @@ class MainWindow(BaseStyledWidget, AnimatedWidget):
         self.fade_in()
 
     def center_on_screen(self):
-        screen = QApplication.screenAt(self.parent_button.mapToGlobal(QtCore.QPoint(0, 0)))
+        screen = QApplication.screenAt(self.parent().mapToGlobal(QtCore.QPoint(0, 0)))
         if screen is None:
             screen = QApplication.primaryScreen()
         screen_geometry = screen.geometry()
@@ -315,54 +463,54 @@ class MainWindow(BaseStyledWidget, AnimatedWidget):
         x = (screen_geometry.width() - window_geometry.width()) // 2 + screen_geometry.x()
         y = (screen_geometry.height() - window_geometry.height()) // 2 + screen_geometry.y()
         self.move(x, y)
-        self.overlay.update_geometry(screen_geometry)  # Update overlay geometry to match screen
+        self.overlay.update_geometry(screen_geometry)
 
     def paintEvent(self, event):
-        option = QStyleOption()
-        option.initFrom(self)
-        painter = QtGui.QPainter(self)
-        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, option, painter, self)
+        opt = QStyleOption()
+        opt.initFrom(self)
+        painter = QPainter(self)
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, painter, self)
+
+    def _get_base_class(self, source):
+        """Get button class without hover state."""
+        parts = source.property("class").split()
+        return " ".join(p for p in parts if p != "hover")
+
+    def _apply_hover(self, button, hover):
+        """Apply or remove hover class and refresh styles."""
+        base = self._get_base_class(button)
+        button.setProperty("class", f"{base} hover" if hover else base)
+        refresh_widget_style(button)
+        for child in button.findChildren(QLabel):
+            refresh_widget_style(child)
 
     def eventFilter(self, source, event):
-        if event.type() == QtCore.QEvent.Type.Enter and isinstance(source, QPushButton):
-            source.setProperty("class", f"button {source.property('class').split()[1]} hover")
-            source.style().unpolish(source)
-            source.style().polish(source)
-            for child in source.findChildren(QLabel):
-                child.style().unpolish(child)
-                child.style().polish(child)
-        elif event.type() == QtCore.QEvent.Type.Leave and isinstance(source, QPushButton):
-            source.setProperty("class", f"button {source.property('class').split()[1]}")
-            source.style().unpolish(source)
-            source.style().polish(source)
-            for child in source.findChildren(QLabel):
-                child.style().unpolish(child)
-                child.style().polish(child)
-        return super(MainWindow, self).eventFilter(source, event)
+        if isinstance(source, QPushButton):
+            if event.type() == QtCore.QEvent.Type.Enter:
+                self._apply_hover(source, True)
+            elif event.type() == QtCore.QEvent.Type.Leave:
+                self._apply_hover(source, False)
+        return super().eventFilter(source, event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
             self.cancel_action()
-            event.accept()  # Mark event as handled
-        elif event.key() == Qt.Key.Key_Right:
+        elif key == Qt.Key.Key_Right:
             self.navigate_focus(1)
-            event.accept()  # Mark event as handled
-        elif event.key() == Qt.Key.Key_Left:
+        elif key == Qt.Key.Key_Left:
             self.navigate_focus(-1)
-            event.accept()  # Mark event as handled
-        elif event.key() == Qt.Key.Key_Down:
-            self.navigate_focus(self.button_row)  # Move down by one row
-            event.accept()  # Mark event as handled
-        elif event.key() == Qt.Key.Key_Up:
-            self.navigate_focus(-self.button_row)  # Move up by one row
-            event.accept()  # Mark event as handled
-        elif event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            # Trigger click on the focused button
+        elif key == Qt.Key.Key_Down:
+            self.navigate_focus(self.button_row)
+        elif key == Qt.Key.Key_Up:
+            self.navigate_focus(-self.button_row)
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             if 0 <= self.current_focus_index < len(self.buttons_list):
                 self.buttons_list[self.current_focus_index].click()
-                event.accept()  # Mark event as handled
         else:
-            super(MainWindow, self).keyPressEvent(event)
+            super().keyPressEvent(event)
+            return
+        event.accept()
 
     def navigate_focus(self, step):
         """Navigate button focus by step."""
@@ -424,71 +572,22 @@ class MainWindow(BaseStyledWidget, AnimatedWidget):
 
     def set_focused_button(self, index):
         """Set focus to the button at the given index."""
-        if not self.buttons_list:
+        if not self.buttons_list or not (0 <= index < len(self.buttons_list)):
             return
 
-        # Safety check - ensure index is valid
-        if index < 0 or index >= len(self.buttons_list):
-            return
-
-        # Update our internal tracking
+        prev_index = self.current_focus_index
         self.current_focus_index = index
 
-        # First, remove hover from all buttons
-        for i, button in enumerate(self.buttons_list):
-            # Parse class components
-            class_parts = button.property("class").split()
-            # Remove any hover class if present
-            if "hover" in class_parts:
-                class_parts.remove("hover")
-            # Set class without hover
-            clean_class = " ".join(class_parts)
-            button.setProperty("class", clean_class)
-            button.style().unpolish(button)
-            button.style().polish(button)
+        if 0 <= prev_index < len(self.buttons_list):
+            self._apply_hover(self.buttons_list[prev_index], False)
 
-        # Then apply hover to the selected button
-        current_button = self.buttons_list[self.current_focus_index]
-        current_class = current_button.property("class")
-
-        # Add hover class
-        hover_class = f"{current_class} hover"
-        current_button.setProperty("class", hover_class)
-        current_button.style().unpolish(current_button)
-        current_button.style().polish(current_button)
-
+        self._apply_hover(self.buttons_list[index], True)
         self.setFocus()
 
     def showEvent(self, event):
-        """Override show event to set focus."""
-        super(MainWindow, self).showEvent(event)
-        # Set focus to the window and first button when shown
+        super().showEvent(event)
         self.setFocus()
         self.current_focus_index = -1
-
-    def signout_action(self):
-        self.power_operations.signout()
-
-    def lock_action(self):
-        self.power_operations.lock()
-
-    def sleep_action(self):
-        self.power_operations.sleep()
-
-    def restart_action(self):
-        self.power_operations.restart()
-
-    def shutdown_action(self):
-        self.power_operations.shutdown()
-
-    def force_shutdown_action(self):
-        self.power_operations.force_shutdown()
-
-    def force_restart_action(self):
-        self.power_operations.force_restart()
-
-    def hibernate_action(self):
-        self.power_operations.hibernate()
 
     def cancel_action(self):
         self.power_operations.cancel()

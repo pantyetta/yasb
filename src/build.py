@@ -2,86 +2,47 @@ import datetime
 
 from cx_Freeze import Executable, setup
 
-from settings import APP_ID, BUILD_VERSION
+from core.utils.system import detect_architecture
+from settings import APP_ID, BUILD_VERSION, RELEASE_CHANNEL
+
+arch_info = detect_architecture()
+if not arch_info:
+    raise RuntimeError("Unsupported or undetected architecture. Cannot build MSI package.")
+
+display_arch, msi_arch_suffix = arch_info
+
+hook_dll_name = "YASBTrayHook_arm64.dll" if display_arch == "ARM64" else "YASBTrayHook.dll"
 
 build_options = {
     "packages": [
-        "core.widgets.yasb.power_menu",
-        "core.widgets.yasb.volume",
-        "core.widgets.yasb.weather",
-        "core.widgets.yasb.memory",
-        "core.widgets.yasb.cpu",
-        "core.widgets.yasb.libre_monitor",
-        "core.widgets.yasb.active_window",
-        "core.widgets.yasb.applications",
-        "core.widgets.yasb.battery",
-        "core.widgets.yasb.clock",
-        "core.widgets.yasb.custom",
-        "core.widgets.yasb.github",
-        "core.widgets.yasb.media",
-        "core.widgets.yasb.microphone",
-        "core.widgets.yasb.bluetooth",
-        "core.widgets.yasb.wallpapers",
-        "core.widgets.yasb.traffic",
-        "core.widgets.yasb.wifi",
-        "core.widgets.yasb.language",
-        "core.widgets.yasb.launchpad",
-        "core.widgets.yasb.disk",
-        "core.widgets.yasb.obs",
-        "core.widgets.yasb.whkd",
-        "core.widgets.yasb.taskbar",
-        "core.widgets.yasb.brightness",
-        "core.widgets.yasb.update_check",
-        "core.widgets.yasb.windows_desktops",
-        "core.widgets.yasb.server_monitor",
-        "core.widgets.yasb.notifications",
-        "core.widgets.yasb.home",
-        "core.widgets.yasb.cava",
-        "core.widgets.yasb.systray",
-        "core.widgets.yasb.pomodoro",
-        "core.widgets.yasb.notes",
-        "core.widgets.yasb.recycle_bin",
-        "core.widgets.yasb.vscode",
-        "core.widgets.yasb.power_plan",
-        "core.widgets.yasb.grouper",
-        "core.widgets.yasb.todo",
-        "core.widgets.komorebi.control",
-        "core.widgets.komorebi.active_layout",
-        "core.widgets.komorebi.stack",
-        "core.widgets.komorebi.workspaces",
-        "core.widgets.glazewm.binding_mode",
-        "core.widgets.glazewm.tiling_direction",
-        "core.widgets.glazewm.workspaces",
-        'core.widgets.yasb.ime'
+        "core.widgets.yasb",
+        "core.widgets.komorebi",
+        "core.widgets.glazewm",
     ],
+    "constants": [f"ARCHITECTURE='{display_arch}'"],
     "silent_level": 1,
     "silent": True,
     "excludes": ["PySide6", "pydoc_data", "email", "tkinter", "PyQt5", "PySide2", "unittest"],
-    "zip_exclude_packages": ["*"],
+    "bin_excludes": ["Qt6Pdf.dll", "_avif.cp314-win_amd64.pyd"],
+    "zip_exclude_packages": [],
+    "zip_include_packages": ["*"],
+    "no_compress": True,
+    "zip_filename": "library.zip",
     "build_exe": "dist",
     "include_msvcr": True,
     "includes": [
-        "winrt.windows.ui.notifications",
-        "winrt.windows.ui.notifications.management",
-        "winrt.windows.data.xml.dom",
-        "winrt.windows.media",
-        "winrt.windows.media.control",
-        "winrt.windows.networking",
-        "winrt.windows.networking.connectivity",
-        "winrt.windows.storage",
-        "winrt.windows.storage.streams",
-        "winrt.windows.foundation",
-        "winrt.windows.foundation.collections",
-        "winrt.windows.devices.wifi",
-        "winrt.windows.security.credentials",
+        "holidays.countries",
+        "winrt.windows.applicationmodel",
     ],
     "optimize": 1,
     "include_files": [
         ("assets/images/app_icon.png", "assets/images/app_icon.png"),
         ("assets/images/app_transparent.png", "assets/images/app_transparent.png"),
         ("assets/sound/notification01.wav", "assets/sound/notification01.wav"),
-        ("config.yaml", "config.yaml"),
-        ("styles.css", "styles.css"),
+        ("assets/sound/notification02.wav", "assets/sound/notification02.wav"),
+        ("core/widgets/services/quick_launch/providers/resources/Everything64.dll", "lib/Everything64.dll"),
+        (f"core/widgets/services/systray/hook/{hook_dll_name}", f"lib/{hook_dll_name}"),
+        ("core/widgets/services/quick_launch/providers/resources/emoji.json", "lib/emoji.json"),
     ],
 }
 
@@ -108,6 +69,16 @@ msi_data = {
             "[TARGETDIR]assets\\images\\app_icon.png",
             "TARGETDIR",
         ),
+        ("UriScheme", -1, "Software\\Classes\\yasb-themes", "", "URL:YASB Themes", "TARGETDIR"),
+        ("UriSchemeFlag", -1, "Software\\Classes\\yasb-themes", "URL Protocol", "", "TARGETDIR"),
+        (
+            "UriSchemeCommand",
+            -1,
+            "Software\\Classes\\yasb-themes\\shell\\open\\command",
+            "",
+            '"[TARGETDIR]yasb_themes.exe" "%1"',
+            "TARGETDIR",
+        ),
     ],
 }
 
@@ -119,6 +90,10 @@ bdist_msi_options = {
     "dist_dir": "dist/out",
     "initial_target_dir": r"[ProgramFiles64Folder]\YASB",
     "all_users": True,
+    "skip_build": True,
+    "output_name": f"yasb-{BUILD_VERSION if RELEASE_CHANNEL == 'stable' else 'dev'}-{msi_arch_suffix}.msi",
+    "product_name": "YASB Reborn",
+    "product_version": BUILD_VERSION,
     "summary_data": {
         "author": "AmN",
         "comments": "A highly configurable Windows status bar",
@@ -137,7 +112,7 @@ executables = [
         target_name="yasb",
     ),
     Executable(
-        "core/utils/themes.py",
+        "core/ui/views/themes.py",
         base="gui",
         icon="assets/images/app_icon.ico",
         copyright=f"Copyright (C) {datetime.datetime.now().year} AmN",
@@ -152,10 +127,10 @@ executables = [
 ]
 
 setup(
-    name="yasb",
+    name="YASB",
     version=BUILD_VERSION,
     author="AmN",
-    description="Yasb Status Bar",
+    description="YASB",
     executables=executables,
     options={
         "build_exe": build_options,

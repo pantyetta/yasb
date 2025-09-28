@@ -1,105 +1,76 @@
-DEFAULTS = {
-    "label": "\uf200 {info[histograms][cpu_percent]}",
-    "label_alt": "\uf200 CPU: {info[percent][total]}% | freq: {info[freq][current]:.2f} Mhz",
-    "update_interval": 1000,
-    "histogram_icons": ["\u2581", "\u2581", "\u2582", "\u2583", "\u2584", "\u2585", "\u2586", "\u2587", "\u2588"],
-    "histogram_num_columns": 10,
-    "animation": {"enabled": True, "type": "fadeInOut", "duration": 200},
-    "container_padding": {"top": 0, "left": 0, "bottom": 0, "right": 0},
-    "callbacks": {"on_left": "toggle_label", "on_middle": "do_nothing", "on_right": "do_nothing"},
-}
+from typing import Literal
 
-VALIDATION_SCHEMA = {
-    "label": {"type": "string", "default": DEFAULTS["label"]},
-    "label_alt": {"type": "string", "default": DEFAULTS["label_alt"]},
-    "update_interval": {"type": "integer", "default": DEFAULTS["update_interval"], "min": 1000, "max": 60000},
-    "histogram_icons": {
-        "type": "list",
-        "default": DEFAULTS["histogram_icons"],
-        "minlength": 9,
-        "maxlength": 9,
-        "schema": {"type": "string"},
-    },
-    "histogram_num_columns": {"type": "integer", "default": DEFAULTS["histogram_num_columns"], "min": 0, "max": 128},
-    "animation": {
-        "type": "dict",
-        "required": False,
-        "schema": {
-            "enabled": {"type": "boolean", "default": DEFAULTS["animation"]["enabled"]},
-            "type": {"type": "string", "default": DEFAULTS["animation"]["type"]},
-            "duration": {"type": "integer", "default": DEFAULTS["animation"]["duration"]},
-        },
-        "default": DEFAULTS["animation"],
-    },
-    "container_padding": {
-        "type": "dict",
-        "required": False,
-        "schema": {
-            "top": {"type": "integer", "default": DEFAULTS["container_padding"]["top"]},
-            "left": {"type": "integer", "default": DEFAULTS["container_padding"]["left"]},
-            "bottom": {"type": "integer", "default": DEFAULTS["container_padding"]["bottom"]},
-            "right": {"type": "integer", "default": DEFAULTS["container_padding"]["right"]},
-        },
-        "default": DEFAULTS["container_padding"],
-    },
-    "label_shadow": {
-        "type": "dict",
-        "required": False,
-        "schema": {
-            "enabled": {"type": "boolean", "default": False},
-            "color": {"type": "string", "default": "black"},
-            "offset": {"type": "list", "default": [1, 1]},
-            "radius": {"type": "integer", "default": 3},
-        },
-        "default": {"enabled": False, "color": "black", "offset": [1, 1], "radius": 3},
-    },
-    "container_shadow": {
-        "type": "dict",
-        "required": False,
-        "schema": {
-            "enabled": {"type": "boolean", "default": False},
-            "color": {"type": "string", "default": "black"},
-            "offset": {"type": "list", "default": [1, 1]},
-            "radius": {"type": "integer", "default": 3},
-        },
-        "default": {"enabled": False, "color": "black", "offset": [1, 1], "radius": 3},
-    },
-    "progress_bar": {
-        "type": "dict",
-        "default": {"enabled": False},
-        "required": False,
-        "schema": {
-            "enabled": {"type": "boolean", "default": False},
-            "size": {"type": "integer", "default": 18, "min": 8, "max": 64},
-            "thickness": {"type": "integer", "default": 3, "min": 1, "max": 10},
-            "color": {
-                "anyof": [{"type": "string"}, {"type": "list", "schema": {"type": "string"}}],
-                "default": "#00C800",
-            },
-            "background_color": {"type": "string", "default": "#3C3C3C"},
-            "position": {"type": "string", "allowed": ["left", "right"], "default": "left"},
-            "animation": {
-                "type": "boolean",
-                "default": True,
-            },
-        },
-    },
-    "callbacks": {
-        "type": "dict",
-        "schema": {
-            "on_left": {
-                "type": "string",
-                "default": DEFAULTS["callbacks"]["on_left"],
-            },
-            "on_middle": {
-                "type": "string",
-                "default": DEFAULTS["callbacks"]["on_middle"],
-            },
-            "on_right": {
-                "type": "string",
-                "default": DEFAULTS["callbacks"]["on_right"],
-            },
-        },
-        "default": DEFAULTS["callbacks"],
-    },
-}
+from pydantic import Field
+
+from core.validation.widgets.base_model import (
+    CallbacksConfig,
+    CustomBaseModel,
+    KeybindingConfig,
+)
+
+
+class CpuThresholdsConfig(CustomBaseModel):
+    low: int = Field(default=25, ge=0, le=100)
+    medium: int = Field(default=50, ge=0, le=100)
+    high: int = Field(default=90, ge=0, le=100)
+
+
+class ProgressBarConfig(CustomBaseModel):
+    enabled: bool = False
+    size: int = Field(default=18, ge=8, le=64)
+    thickness: int = Field(default=3, ge=1, le=10)
+    color: str | list[str] = "#00C800"
+    background_color: str = "#3C3C3C"
+    position: Literal["left", "right"] = "left"
+    animation: bool = True
+
+
+class CallbacksCpuConfig(CallbacksConfig):
+    on_left: str = "toggle_label"
+    on_right: str = "do_nothing"
+
+
+class CpuMenuConfig(CustomBaseModel):
+    enabled: bool = False
+    blur: bool = True
+    round_corners: bool = True
+    round_corners_type: str = "normal"
+    border_color: str = "System"
+    alignment: Literal["left", "center", "right"] = "right"
+    direction: Literal["up", "down"] = "down"
+    offset_top: int = 6
+    offset_left: int = 0
+    graph_history_size: int = Field(default=60, ge=10, le=180)
+    show_graph: bool = True
+    show_graph_grid: bool = False
+    pin_icon: str = "\ue718"
+    unpin_icon: str = "\ue77a"
+
+
+class CpuConfig(CustomBaseModel):
+    label: str = "\uf200 {info[histograms][cpu_percent]}"
+    label_alt: str = "\uf200 CPU: {info[percent][total]}% | freq: {info[freq][current]:.2f} Mhz"
+    class_name: str = ""
+    update_interval: int = Field(default=1000, ge=1000, le=60000)
+    histogram_icons: list[str] = Field(
+        default=[
+            "\u2581",
+            "\u2581",
+            "\u2582",
+            "\u2583",
+            "\u2584",
+            "\u2585",
+            "\u2586",
+            "\u2587",
+            "\u2588",
+        ],
+        min_length=9,
+        max_length=9,
+    )
+    histogram_num_columns: int = Field(default=10, ge=0, le=128)
+    hide_decimal: bool = False
+    cpu_thresholds: CpuThresholdsConfig = CpuThresholdsConfig()
+    progress_bar: ProgressBarConfig = ProgressBarConfig()
+    keybindings: list[KeybindingConfig] = []
+    callbacks: CallbacksCpuConfig = CallbacksCpuConfig()
+    menu: CpuMenuConfig = CpuMenuConfig()

@@ -6,14 +6,12 @@ The Todo widget provides a simple task management interface directly in your YAS
 |----------------|---------|----------------------------------------------|-----------------------------------------------------------------------------|
 | `label`        | string  | `\uf4a0 {count}`                 | Main label format.  Use `{count}` for total tasks, `{completed}` for completed tasks, {total} for total tasks. |
 | `label_alt`    | string  | `\uf4a0 Tasks: {count}`                      | Alternative label format.                                                    |
-| `container_padding` | dict | `{top: 0, left: 0, bottom: 0, right: 0}`   | Padding inside the widget container.                                         |
-| `animation`    | dict    | `{enabled: True, type: "fadeInOut", duration: 200}` | Animation settings for the widget.                                          |
+| `data_path`    | string  | `""`                                        | Custom path to JSON file for storing tasks. Leave empty to use default location (`~/.config/yasb/todo.json`). Supports `~` for home directory. |
 | `menu`         | dict    | See example below                                    | Popup menu settings.                                                         |
 | `icons`        | dict    | See example below                                    | Icons for add, delete, check, etc.                                           |
 | `categories`   | dict    | See example below                                    | Task categories and their labels.                                            |
 | `callbacks`    | dict    | `{on_left: "toggle_menu", on_middle: "do_nothing", on_right: "toggle_label"}` | Mouse event callbacks.                  |
-| `label_shadow` | dict    | `{enabled: False, color: "black", offset: [1,1], radius: 3}` | Shadow for the label.                   |
-| `container_shadow` | dict | `{enabled: False, color: "black", offset: [1,1], radius: 3}` | Shadow for the container.              |
+
 
 
 ## Example Configuration
@@ -24,6 +22,7 @@ todo:
   options:
     label: "\uf0ae {count}/{completed}"
     label_alt: "\uf0ae Tasks: {count}"
+    # data_path: "~/Documents/my-todos.json"  # Optional: custom JSON file path
     menu:
       blur: true
       round_corners: true
@@ -64,8 +63,7 @@ todo:
 
 - **label**:  Main label format, supports `{count}` for total tasks, `{completed}` for completed tasks, and `{total}` for total tasks.
 - **label_alt**: Alternative label format.
-- **container_padding**: Padding inside the widget container.
-- **animation**: Controls widget animation (enable, type, duration).
+- **data_path**: Optional custom path to the JSON file where tasks are stored. If empty or not specified, uses the default location (`~/.config/yasb/todo.json`). Supports `~` for home directory expansion (e.g., `~/Documents/my-todos.json` or `C:/Users/YourName/my-todos.json`).
 - **menu**: Popup menu appearance and behavior:
   - **blur**: Enable blur effect.
   - **round_corners**: Enable rounded corners.
@@ -87,13 +85,11 @@ todo:
   - **no_tasks** Icon displayed when no tasks are available.
 - **categories**: Define task categories and their labels.
 - **callbacks**: Map mouse actions to widget functions.
-- **label_shadow**: Shadow for the label (enabled, color, offset, radius).
-- **container_shadow**: Shadow for the container.
 
 
 > [!IMPORTANT]  
-> Todo widget uses the `QMenu` for the context menu, which supports various styles. You can customize the appearance of the menu using CSS styles. For more information on styling, refer to the [Context Menu Styling](https://github.com/amnweb/yasb/wiki/Styling#context-menu-styling
-If you want to use different styles for the context menu, you can target the `.todo-menu .context-menu` class to customize the appearance of the Todo widget menu.
+> Todo widget uses the `QMenu` for the context menu, which supports various styles. You can customize the appearance of the menu using CSS styles. For more information on styling, refer to the [Context Menu Styling](https://github.com/amnweb/yasb/wiki/Styling#context-menu-styling).
+> If you want to use different styles for the context menu, you can target the `.todo-menu .context-menu` class to customize the appearance of the Todo widget menu.
 
 ## Available Styles
 
@@ -147,6 +143,7 @@ If you want to use different styles for the context menu, you can target the `.t
 .todo-menu .task-info-row .category-icon.soon {}
 .todo-menu .task-info-row .category-text.today {}
 .todo-menu .task-info-row .category-icon.today {}
+.todo-menu .task-info-row .edit-task-button {}
 .todo-menu .task-info-row .delete-task-button {}
 /* todo-menu dialog styles */
 .todo-menu .app-dialog {}

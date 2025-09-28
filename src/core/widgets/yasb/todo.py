@@ -7,7 +7,7 @@ import urllib.parse
 from functools import partial
 
 from PyQt6.QtCore import QMimeData, QPoint, Qt, QTimer
-from PyQt6.QtGui import QAction, QCursor, QDrag, QIcon
+from PyQt6.QtGui import QAction, QDrag, QIcon
 from PyQt6.QtWidgets import (
     QDialog,
     QFrame,
@@ -25,44 +25,22 @@ from PyQt6.QtWidgets import (
 
 from core.config import HOME_CONFIGURATION_DIR
 from core.utils.tooltip import set_tooltip
-from core.utils.utilities import PopupWidget, add_shadow, build_widget_label
-from core.utils.widgets.animation_manager import AnimationManager
-from core.utils.win32.utilities import qmenu_rounded_corners
-from core.validation.widgets.yasb.todo import VALIDATION_SCHEMA
+from core.utils.utilities import PopupWidget, refresh_widget_style
+from core.utils.win32.utils import apply_qmenu_style
+from core.validation.widgets.yasb.todo import TodoConfig
 from core.widgets.base import BaseWidget
 
 
 class TodoWidget(BaseWidget):
-    validation_schema = VALIDATION_SCHEMA
+    validation_schema = TodoConfig
     _instances = []
 
-    def __init__(
-        self,
-        label: str,
-        label_alt: str,
-        container_padding: dict,
-        animation: dict,
-        menu: dict,
-        icons: dict,
-        callbacks: dict,
-        categories: dict,
-        label_shadow: dict = None,
-        container_shadow: dict = None,
-    ):
+    def __init__(self, config: TodoConfig):
         super().__init__(class_name="todo-widget")
         TodoWidget._instances.append(self)
+        self.config = config
 
         self._show_alt_label = False
-        self._label_content = label
-        self._label_alt_content = label_alt
-        self._animation = animation
-        self._padding = container_padding
-        self._menu_config = menu
-        self._icons = icons
-        self._categories = categories
-        self._label_shadow = label_shadow
-        self._container_shadow = container_shadow
-
         self._tasks = []
         self._menu = None
         self._selected_category = "default"
@@ -71,24 +49,14 @@ class TodoWidget(BaseWidget):
         self._show_completed = False
         self._category_filter = None
 
-        self._widget_container_layout = QHBoxLayout()
-        self._widget_container_layout.setSpacing(0)
-        self._widget_container_layout.setContentsMargins(
-            self._padding["left"], self._padding["top"], self._padding["right"], self._padding["bottom"]
-        )
-        self._widget_container = QWidget()
-        self._widget_container.setLayout(self._widget_container_layout)
-        self._widget_container.setProperty("class", "widget-container")
-        add_shadow(self._widget_container, self._container_shadow)
-        self.widget_layout.addWidget(self._widget_container)
-
-        build_widget_label(self, self._label_content, self._label_alt_content, self._label_shadow)
+        self._init_container()
+        self.build_widget_label(self.config.label, self.config.label_alt)
 
         self.register_callback("toggle_label", self._toggle_label)
         self.register_callback("toggle_menu", self._toggle_menu)
-        self.callback_left = callbacks["on_left"]
-        self.callback_right = callbacks["on_right"]
-        self.callback_middle = callbacks["on_middle"]
+        self.callback_left = self.config.callbacks.on_left
+        self.callback_right = self.config.callbacks.on_right
+        self.callback_middle = self.config.callbacks.on_middle
 
         self._load_tasks()
         self._update_label()
@@ -99,20 +67,22 @@ class TodoWidget(BaseWidget):
             instance._load_tasks()
             instance._update_label()
 
-    def _get_tasks_file_path(self):
+    def _get_tasks_file_path(self) -> str:
+        if self.config.data_path and self.config.data_path.strip():
+            return os.path.expanduser(self.config.data_path)
         return os.path.join(HOME_CONFIGURATION_DIR, "todo.json")
 
     def _load_tasks(self):
         try:
             tasks_file = self._get_tasks_file_path()
             if os.path.exists(tasks_file):
-                with open(tasks_file, "r", encoding="utf-8") as f:
+                with open(tasks_file, encoding="utf-8") as f:
                     self._tasks = json.load(f)
                 self._tasks.sort(key=lambda t: t["order"], reverse=True)
             else:
                 self._tasks = []
         except Exception as e:
-            logging.error(f"Error loading tasks: {e}")
+            logging.error("Error loading tasks: %s", e)
             self._tasks = []
 
     def _save_tasks(self):
@@ -121,7 +91,7 @@ class TodoWidget(BaseWidget):
             with open(tasks_file, "w", encoding="utf-8") as f:
                 json.dump(self._tasks, f, indent=2, ensure_ascii=False)
         except Exception as e:
-            logging.error(f"Error saving tasks: {e}")
+            logging.error("Error saving tasks: %s", e)
 
     def _add_new_task(self, dialog):
         title = self._title_input.text().strip()
@@ -163,6 +133,7 @@ class TodoWidget(BaseWidget):
         self._show_menu()
 
     def _show_task_dialog(self, dialog_title, save_button_text, on_save, task=None):
+        self._menu.hide()
         self._selected_category = task.get("category", "default") if task else "default"
         dialog = QDialog(self._menu)
         dialog.setWindowTitle(dialog_title)
@@ -209,11 +180,10 @@ class TodoWidget(BaseWidget):
         category_layout.setContentsMargins(0, 0, 0, 0)
         category_container.setProperty("class", "category-container")
         self._category_buttons = []
-        for category_name, category_config in self._categories.items():
-            category_btn = QPushButton(category_config["label"])
+        for category_name, category_config in self.config.categories.items():
+            category_btn = QPushButton(category_config.label)
             category_btn.setProperty("class", f"category-button {category_name}")
             category_btn.setCheckable(True)
-            category_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             category_btn.clicked.connect(partial(self._select_category, category_name))
             category_layout.addWidget(category_btn)
             self._category_buttons.append((category_name, category_btn))
@@ -231,13 +201,11 @@ class TodoWidget(BaseWidget):
 
         cancel_button = QPushButton("Cancel")
         cancel_button.setProperty("class", "button cancel")
-        cancel_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         cancel_button.clicked.connect(dialog.reject)
         button_layout.addWidget(cancel_button)
 
         save_button = QPushButton(save_button_text)
         save_button.setProperty("class", "button add")
-        save_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         save_button.clicked.connect(lambda: on_save(dialog, task) if task else on_save(dialog))
         button_layout.addWidget(save_button)
 
@@ -247,8 +215,6 @@ class TodoWidget(BaseWidget):
         dialog.exec()
 
     def _toggle_label(self):
-        if self._animation["enabled"]:
-            AnimationManager.animate(self, self._animation["type"], self._animation["duration"])
 
         self._show_alt_label = not self._show_alt_label
 
@@ -271,7 +237,7 @@ class TodoWidget(BaseWidget):
 
     def _update_label(self):
         active_widgets = self._widgets_alt if self._show_alt_label else self._widgets
-        active_label_content = self._label_alt_content if self._show_alt_label else self._label_content
+        active_label_content = self.config.label_alt if self._show_alt_label else self.config.label
 
         label_parts = re.split("(<span.*?>.*?</span>)", active_label_content)
         label_parts = [part for part in label_parts if part]
@@ -302,10 +268,10 @@ class TodoWidget(BaseWidget):
 
         # Tooltip: show number of tasks per category, skip 0s
         category_counts = {}
-        for cat_key, cat_conf in self._categories.items():
+        for cat_key, cat_conf in self.config.categories.items():
             count = len([t for t in self._tasks if t.get("category") == cat_key and not t.get("completed", False)])
             if count > 0:
-                category_counts[cat_conf["label"]] = count
+                category_counts[cat_conf.label] = count
         if category_counts:
             tooltip_lines = [f"{label}: {count}" for label, count in category_counts.items()]
             tooltip_text = "\n".join(tooltip_lines)
@@ -314,8 +280,6 @@ class TodoWidget(BaseWidget):
         set_tooltip(self._widget_container, tooltip_text)
 
     def _toggle_menu(self):
-        if self._animation["enabled"]:
-            AnimationManager.animate(self, self._animation["type"], self._animation["duration"])
         self._show_completed = False
         self._expanded_task_id = None
         self._show_menu()
@@ -323,10 +287,10 @@ class TodoWidget(BaseWidget):
     def _show_menu(self):
         self._menu = PopupWidget(
             self,
-            self._menu_config["blur"],
-            self._menu_config["round_corners"],
-            self._menu_config["round_corners_type"],
-            self._menu_config["border_color"],
+            self.config.menu.blur,
+            self.config.menu.round_corners,
+            self.config.menu.round_corners_type,
+            self.config.menu.border_color,
         )
         self._menu.setProperty("class", "todo-menu")
 
@@ -340,9 +304,8 @@ class TodoWidget(BaseWidget):
         header_layout.setContentsMargins(0, 0, 0, 0)
         header_layout.setSpacing(0)
 
-        add_task_button = QPushButton(self._icons["add"])
+        add_task_button = QPushButton(self.config.icons.add)
         add_task_button.setProperty("class", "add-task-button")
-        add_task_button.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         add_task_button.clicked.connect(self._show_add_task_dialog)
 
         header_layout.addWidget(add_task_button, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -351,20 +314,17 @@ class TodoWidget(BaseWidget):
         self._in_progress_btn = QPushButton("In Progress")
         self._in_progress_btn.setCheckable(True)
         self._in_progress_btn.setChecked(not self._show_completed)
-        self._in_progress_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._in_progress_btn.setProperty("class", "tab-buttons in-progress")
         self._in_progress_btn.clicked.connect(lambda: self._set_show_completed(False))
 
         self._completed_btn = QPushButton("Completed")
         self._completed_btn.setCheckable(True)
         self._completed_btn.setChecked(self._show_completed)
-        self._completed_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._completed_btn.setProperty("class", "tab-buttons completed")
         self._completed_btn.clicked.connect(lambda: self._set_show_completed(True))
 
-        self._order_btn = QPushButton(self._icons["sort"])
+        self._order_btn = QPushButton(self.config.icons.sort)
         self._order_btn.setProperty("class", "tab-buttons sort")
-        self._order_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self._order_btn.clicked.connect(self._show_sort_menu)
 
         header_layout.addWidget(self._in_progress_btn)
@@ -407,20 +367,20 @@ class TodoWidget(BaseWidget):
 
         self._menu.adjustSize()
         self._menu.setPosition(
-            alignment=self._menu_config["alignment"],
-            direction=self._menu_config["direction"],
-            offset_left=self._menu_config["offset_left"],
-            offset_top=self._menu_config["offset_top"],
+            alignment=self.config.menu.alignment,
+            direction=self.config.menu.direction,
+            offset_left=self.config.menu.offset_left,
+            offset_top=self.config.menu.offset_top,
         )
         self._menu.show()
 
     def _show_sort_menu(self):
-        menu = QMenu(self._order_btn)
+        menu = QMenu(self._order_btn.window())
         menu.setProperty("class", "context-menu")
         menu.setStyleSheet("""
             QMenu::indicator:checked { background: transparent;color:transparent }
         """)
-        qmenu_rounded_corners(menu)
+        apply_qmenu_style(menu)
         sort_by_date = QAction("Sort by date (Newest)", self)
         sort_by_date_old = QAction("Sort by date (Oldest)", self)
         sort_reset = QAction("Reset sorting", self)
@@ -439,8 +399,8 @@ class TodoWidget(BaseWidget):
         show_all_action.setCheckable(True)
         show_all_action.setChecked(self._category_filter is None)
         menu.addAction(show_all_action)
-        for cat_key, cat_config in self._categories.items():
-            action = QAction(f"Show only {cat_config['label']}", self)
+        for cat_key, cat_config in self.config.categories.items():
+            action = QAction(f"Show only {cat_config.label}", self)
             action.setCheckable(True)
             action.setChecked(self._category_filter == cat_key)
             action.triggered.connect(lambda checked, c=cat_key: self._sort_and_filter_tasks(category_key=c))
@@ -502,8 +462,8 @@ class TodoWidget(BaseWidget):
             category_label = ""
             if self._category_filter:
                 cat_key = self._category_filter
-                cat_conf = self._categories.get(cat_key, {})
-                category_label = f" in <b>{cat_conf.get('label', cat_key)}</b>"
+                cat_conf = self.config.categories.get(cat_key)
+                category_label = f" in <b>{cat_conf.label if cat_conf else cat_key}</b>"
 
             if not self._show_completed:
                 msg = (
@@ -514,7 +474,7 @@ class TodoWidget(BaseWidget):
             else:
                 msg = f"No completed tasks{category_label} yet."
 
-            no_tasks_icon = QLabel(self._icons["no_tasks"])
+            no_tasks_icon = QLabel(self.config.icons.no_tasks)
             no_tasks_icon.setProperty("class", "no-tasks-icon")
             no_tasks_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
@@ -556,9 +516,12 @@ class TodoWidget(BaseWidget):
 
     def widget_context_menu(self, widget):
         def show_custom_menu(point):
-            menu = widget.createStandardContextMenu()
-            qmenu_rounded_corners(menu)
+            standard_menu = widget.createStandardContextMenu()
+            menu = QMenu(widget.window())
             menu.setProperty("class", "context-menu")
+            menu.addActions(standard_menu.actions())
+            standard_menu.deleteLater()
+            apply_qmenu_style(menu)
             for action in menu.actions():
                 action.setIconVisibleInMenu(False)
                 action.setIcon(QIcon())
@@ -592,8 +555,8 @@ class TodoWidget(BaseWidget):
             self,
             task,
             completed,
-            self._icons,
-            self._categories,
+            self.config.icons,
+            self.config.categories,
             expand_callback=self._expand_task,
             archive_callback=self._archive_task,
             delete_callback=self._delete_task,
@@ -607,16 +570,14 @@ class TodoWidget(BaseWidget):
             "expanded" if expanded else "",
         ]
         container.setProperty("class", " ".join(filter(None, class_list)))
-        container.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         container.setContentsMargins(0, 0, 0, 0)
         container_layout = QHBoxLayout(container)
         container_layout.setContentsMargins(0, 0, 0, 0)
         container_layout.setSpacing(0)
 
-        checkbox = QPushButton(self._icons["checked"] if completed else self._icons["unchecked"])
+        checkbox = QPushButton(self.config.icons.checked if completed else self.config.icons.unchecked)
         checkbox.setChecked(completed)
         checkbox.setProperty("class", "task-checkbox")
-        checkbox.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         if completed:
             checkbox.setCheckable(True)
             checkbox.setChecked(True)
@@ -633,9 +594,8 @@ class TodoWidget(BaseWidget):
                 cb.setChecked(True)
                 cb.setEnabled(False)
                 container.setProperty("class", f"task-item completed {task.get('category', 'default')}")
-                container.style().unpolish(container)
-                container.style().polish(container)
-                checkbox.setText(self._icons["checked"])
+                refresh_widget_style(container)
+                checkbox.setText(self.config.icons.checked)
 
                 def do_archive():
                     for i, existing_task in enumerate(self._tasks):
@@ -707,26 +667,24 @@ class TodoWidget(BaseWidget):
                     friendly_date = f"{delta.days} days ago"
                 else:
                     friendly_date = created_at.strftime("%Y-%m-%d")
-                date_label_icon = QLabel(self._icons["date"])
+                date_label_icon = QLabel(self.config.icons.date)
                 date_label_icon.setProperty("class", "date-icon")
                 date_label = QLabel(friendly_date)
                 date_label.setProperty("class", "date-text")
 
                 category = task.get("category", "default")
-                category_config = self._categories.get(category, {})
-                cat_label_icon = QLabel(self._icons["category"])
+                category_config = self.config.categories.get(category)
+                cat_label_icon = QLabel(self.config.icons.category)
                 cat_label_icon.setProperty("class", f"category-icon {category}")
-                cat_label = QLabel(category_config["label"])
+                cat_label = QLabel(category_config.label if category_config else category)
                 cat_label.setProperty("class", f"category-text {category}")
 
-                edit_btn = QPushButton(self._icons["edit"])
+                edit_btn = QPushButton(self.config.icons.edit)
                 edit_btn.setProperty("class", "edit-task-button")
-                edit_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 edit_btn.clicked.connect(lambda _, t=task: self._show_edit_task_dialog(t))
 
-                delete_btn = QPushButton(self._icons["delete"])
+                delete_btn = QPushButton(self.config.icons.delete)
                 delete_btn.setProperty("class", "delete-task-button")
-                delete_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
                 delete_btn.clicked.connect(lambda _, t=task: self._delete_task(t))
 
                 info_row = QFrame()
@@ -743,7 +701,7 @@ class TodoWidget(BaseWidget):
                 info_layout.addWidget(delete_btn)
                 text_layout.addWidget(info_row)
             except (ValueError, TypeError) as e:
-                logging.error(f"Error formatting task info: {e}")
+                logging.error("Error formatting task info: %s", e)
 
         container_layout.addWidget(text_container)
         container.setAcceptDrops(True)
@@ -818,7 +776,7 @@ class TodoWidget(BaseWidget):
                 self._save_tasks()
                 self._refresh_menu_task_list()
         except Exception as e:
-            logging.error(f"Failed to reorder tasks: {e}")
+            logging.error("Failed to reorder tasks: %s", e)
 
 
 class TaskFrame(QFrame):
@@ -867,7 +825,7 @@ class TaskFrame(QFrame):
         if event.mimeData().hasText():
             self._drop_highlight = True
             self.setProperty("class", f"task-item drop-highlight {self._task.get('category', 'default')}")
-            self.setStyleSheet("")
+            refresh_widget_style(self)
             self.update()
             event.acceptProposedAction()
         else:
@@ -876,7 +834,7 @@ class TaskFrame(QFrame):
     def dragLeaveEvent(self, event):
         self._drop_highlight = False
         self.setProperty("class", f"task-item {self._task.get('category', 'default')}")
-        self.setStyleSheet("")
+        refresh_widget_style(self)
         self.update()
 
     def dragMoveEvent(self, event):
@@ -896,7 +854,7 @@ class TaskFrame(QFrame):
     def dropEvent(self, event):
         self._drop_highlight = False
         self.setProperty("class", f"task-item {self._task.get('category', 'default')}")
-        self.setStyleSheet("")
+        refresh_widget_style(self)
         self.update()
         source_id = event.mimeData().text()
         target_id = str(self._task_id)
